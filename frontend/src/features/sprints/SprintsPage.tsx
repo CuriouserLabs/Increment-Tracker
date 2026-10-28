@@ -31,7 +31,7 @@ export function SprintsPage() {
       key: "completion",
       header: "Committed SP done",
       width: "260px",
-      render: (s) => <ProgressBar done={s.doneSp} total={s.committedSp + s.addedSp} showLabel={false} />,
+      render: (s) => <ProgressBar done={s.committedDoneSp} total={s.committedSp} showLabel={false} />,
     },
     {
       key: "committed",
@@ -40,6 +40,12 @@ export function SprintsPage() {
       render: (s) => `${fmtSp(s.committedSp)} SP`,
     },
     { key: "added", header: "Added", align: "right", render: (s) => `+${fmtSp(s.addedSp)} SP` },
+    {
+      key: "unplanned",
+      header: "Unplanned",
+      align: "right",
+      render: (s) => (s.unplannedSp > 0 ? `${fmtSp(s.unplannedSp)} SP` : "—"),
+    },
     { key: "done", header: "Done", align: "right", render: (s) => `${fmtSp(s.doneSp)} SP` },
     {
       key: "spill",

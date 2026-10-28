@@ -6,6 +6,7 @@ pub mod insights;
 pub mod mapper;
 pub mod model;
 pub mod progress;
+pub mod scope;
 pub mod spillover;
 pub mod sprint_naming;
 pub mod timeline;

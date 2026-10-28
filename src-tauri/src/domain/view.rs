@@ -26,8 +26,13 @@ pub struct Kpis {
     pub variance: f64,
     pub carried_forward_sp: f64,
     pub chronic_spill_count: u32,
+    /// Scope at increment start; `None` until the baseline is frozen (first
+    /// sync on or after the start date). The scope fields below are 0 then.
+    pub baseline_sp: Option<f64>,
     pub scope_added_sp: f64,
     pub scope_removed_sp: f64,
+    /// Net re-estimation of baseline items (negative = shrunk).
+    pub scope_reestimated_sp: f64,
     pub descoped_sp: f64,
     pub unestimated_count: u32,
     pub imputed_ratio: f64,
@@ -68,7 +73,8 @@ pub struct GanttRow {
 pub struct BurnupPoint {
     pub label: String,
     pub date: NaiveDate,
-    pub done_sp: f64,
+    /// `None` for points in the future (the increment end).
+    pub done_sp: Option<f64>,
     pub scope_sp: f64,
     pub ideal_sp: f64,
 }
@@ -81,11 +87,20 @@ pub struct SprintCompletionPoint {
     pub sprint_id: i64,
     pub name: String,
     pub state: SprintState,
+    /// In the sprint at its start (or within the first day).
     pub committed_sp: f64,
+    /// Committed work done at sprint close (closed) or so far (active).
+    pub committed_done_sp: f64,
+    /// Added after the sprint started.
     pub added_sp: f64,
-    /// SP done at sprint close (closed) or done so far (active).
+    pub added_done_sp: f64,
+    /// committed_done_sp + added_done_sp.
     pub done_sp: f64,
+    /// Not done at close, committed or added.
     pub spilled_sp: f64,
+    /// Sprint work from outside the increment plan (other epics, no epic).
+    pub unplanned_sp: f64,
+    /// committed_done_sp / committed_sp.
     pub completion_rate: f64,
     pub spillover_rate: f64,
     pub committed_count: u32,

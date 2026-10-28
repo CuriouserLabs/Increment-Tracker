@@ -23,6 +23,7 @@ pub const KEY_BLOCKED_STATUSES: &str = "blocked_statuses";
 pub const KEY_EPIC_CHILDREN_CLAUSE: &str = "epic_children_clause";
 pub const KEY_SPRINT_NAMING: &str = "sprint_naming";
 pub const KEY_DONE_DEFINITION: &str = "done_definition";
+pub const KEY_BOARDS: &str = "boards";
 
 pub fn load_connection_config(conn: &Connection) -> AppResult<ConnectionConfig> {
     let raw = db::get_setting(conn, KEY_CONNECTION)?

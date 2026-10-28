@@ -152,6 +152,32 @@ pub struct SearchPageDto {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct BoardDto {
+    pub id: i64,
+    pub name: String,
+}
+
+/// Agile API page of boards.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardPageDto {
+    #[serde(default)]
+    pub values: Vec<BoardDto>,
+    #[serde(default)]
+    pub is_last: Option<bool>,
+}
+
+/// Agile API page of a board's sprints.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SprintPageDto {
+    #[serde(default)]
+    pub values: Vec<SprintDto>,
+    #[serde(default)]
+    pub is_last: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SprintDto {
     pub id: i64,

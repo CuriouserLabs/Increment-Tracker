@@ -11,6 +11,8 @@ use super::auth::{auth_header, AuthMode};
 use super::dto::*;
 
 const MAX_RETRIES: u32 = 3;
+/// Safety cap for Agile API paging (large instances have thousands of boards).
+const MAX_PAGED_ITEMS: usize = 2000;
 
 pub struct JiraClient {
     http: reqwest::Client,
@@ -129,6 +131,46 @@ impl JiraClient {
     pub async fn sprint(&self, sprint_id: i64) -> AppResult<SprintDto> {
         self.get_json(&format!("/rest/agile/1.0/sprint/{sprint_id}"))
             .await
+    }
+
+    /// Scrum boards (Kanban boards have no sprints), optionally only those
+    /// of one project.
+    pub async fn boards(&self, project: Option<&str>) -> AppResult<Vec<BoardDto>> {
+        let mut boards: Vec<BoardDto> = Vec::new();
+        while boards.len() < MAX_PAGED_ITEMS {
+            let mut path = format!(
+                "/rest/agile/1.0/board?type=scrum&startAt={}&maxResults=50",
+                boards.len()
+            );
+            if let Some(p) = project {
+                path.push_str(&format!("&projectKeyOrId={p}"));
+            }
+            let page: BoardPageDto = self.get_json(&path).await?;
+            let fetched = page.values.len();
+            boards.extend(page.values);
+            if fetched == 0 || page.is_last != Some(false) {
+                break;
+            }
+        }
+        Ok(boards)
+    }
+
+    /// Every sprint of a board — closed, active and future.
+    pub async fn board_sprints(&self, board_id: i64) -> AppResult<Vec<SprintDto>> {
+        let mut sprints: Vec<SprintDto> = Vec::new();
+        while sprints.len() < MAX_PAGED_ITEMS {
+            let path = format!(
+                "/rest/agile/1.0/board/{board_id}/sprint?startAt={}&maxResults=50",
+                sprints.len()
+            );
+            let page: SprintPageDto = self.get_json(&path).await?;
+            let fetched = page.values.len();
+            sprints.extend(page.values);
+            if fetched == 0 || page.is_last != Some(false) {
+                break;
+            }
+        }
+        Ok(sprints)
     }
 
     /// An issue's complete history, for when the copy embedded in search

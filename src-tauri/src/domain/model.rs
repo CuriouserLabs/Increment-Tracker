@@ -215,12 +215,46 @@ pub fn normalize_name(name: &str) -> String {
         .collect()
 }
 
+/// Where a piece of sprint work comes from relative to the increment plan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum WorkOrigin {
+    /// A child of one of the increment's epics.
+    #[default]
+    Planned,
+    /// In an increment sprint, under an epic outside the plan.
+    OtherEpic,
+    /// In an increment sprint, with no epic at all.
+    NoEpic,
+}
+
+impl WorkOrigin {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            WorkOrigin::Planned => "planned",
+            WorkOrigin::OtherEpic => "other_epic",
+            WorkOrigin::NoEpic => "no_epic",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "other_epic" => WorkOrigin::OtherEpic,
+            "no_epic" => WorkOrigin::NoEpic,
+            _ => WorkOrigin::Planned,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct Issue {
     pub key: String,
+    /// The issue's epic; empty for `WorkOrigin::NoEpic`.
     pub epic_key: String,
+    pub origin: WorkOrigin,
     /// Jira issue type name (Story, Bug, Task, …).
     pub issue_type: String,
     pub summary: String,
@@ -304,6 +338,7 @@ pub mod test_support {
         Issue {
             key: key.into(),
             epic_key: epic.into(),
+            origin: WorkOrigin::Planned,
             issue_type: "Story".into(),
             summary: format!("Issue {key}"),
             sp: Some(sp),

@@ -2,8 +2,13 @@
 import type { IssueSprint } from "./IssueSprint";
 import type { StatusCategory } from "./StatusCategory";
 import type { StatusEvent } from "./StatusEvent";
+import type { WorkOrigin } from "./WorkOrigin";
 
-export type Issue = { key: string, epicKey: string, 
+export type Issue = { key: string, 
+/**
+ * The issue's epic; empty for `WorkOrigin::NoEpic`.
+ */
+epicKey: string, origin: WorkOrigin, 
 /**
  * Jira issue type name (Story, Bug, Task, …).
  */

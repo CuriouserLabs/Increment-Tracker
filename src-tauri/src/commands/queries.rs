@@ -9,6 +9,7 @@ use crate::domain::model::{Epic, Increment, Issue, Sprint};
 use crate::domain::progress::{
     breakdown, epic_breakdown, epic_status_note, expected_progress, increment_scope, planned_issues,
 };
+use crate::domain::scope::{self, ScopeChange};
 use crate::domain::sprint_naming::{self, SprintNaming};
 use crate::domain::view::*;
 use crate::domain::{insights, spillover, timeline};
@@ -29,16 +30,25 @@ fn load_sprint_naming(state: &State<'_, AppState>) -> SprintNaming {
         .unwrap_or_default()
 }
 
-/// Sprints belonging to the increment in view. Spilled issues drag along old
-/// sprints from previous increments; we keep only the current ones where we
-/// display "the increment's sprints" (the spillover report keeps showing the
-/// old ones, since that's its job).
+/// Sprints belonging to the increment in view: the ones chosen at sync
+/// (board sprints in the increment's window, or the naming convention).
+/// Data synced before that was recorded falls back to the naming filter.
+/// Spilled issues drag along old sprints from previous increments; those
+/// stay out of "the increment's sprints".
 fn increment_sprints(
     increment: &Increment,
     sprints: Vec<Sprint>,
+    increment_sprint_ids: &[i64],
     naming: &SprintNaming,
 ) -> Vec<Sprint> {
-    sprint_naming::filter_to_increment(increment, sprints, naming)
+    if increment_sprint_ids.is_empty() {
+        sprint_naming::filter_to_increment(increment, sprints, naming)
+    } else {
+        sprints
+            .into_iter()
+            .filter(|s| increment_sprint_ids.contains(&s.id))
+            .collect()
+    }
 }
 
 fn epic_issues<'a>(issues: &'a [Issue], epic_key: &str) -> Vec<Issue> {
@@ -57,7 +67,7 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
     let today = now.date_naive();
     let inc = &bundle.increment;
     // Drop old sprints that spilled issues dragged in from prior increments.
-    let sprints = increment_sprints(inc, bundle.sprints, &naming);
+    let sprints = increment_sprints(inc, bundle.sprints, &bundle.increment_sprint_ids, &naming);
     // Progress is measured on the increment's scope: planned epics' work
     // that was still open when the increment started. Spillover counts
     // cover every open issue of the planned epics.
@@ -67,14 +77,11 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
     let b = breakdown(&scope);
     let expected = expected_progress(inc.start_date, inc.end_date, today);
 
-    // Scope change since the first sync of this increment.
-    let (scope_added, scope_removed) = match bundle.snapshots.first() {
-        Some(first) => {
-            let delta = b.total_sp - first.scope_sp;
-            (delta.max(0.0), (-delta).max(0.0))
-        }
-        None => (0.0, 0.0),
-    };
+    // Scope change against the baseline frozen at increment start.
+    let change = bundle
+        .baseline
+        .as_ref()
+        .map(|base| scope::scope_change(inc, base, &scope));
 
     let chronic_spill_count = planned
         .iter()
@@ -94,8 +101,10 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
         variance: b.progress - expected,
         carried_forward_sp: spillover::carried_forward_sp(&planned),
         chronic_spill_count,
-        scope_added_sp: scope_added,
-        scope_removed_sp: scope_removed,
+        baseline_sp: change.as_ref().map(|c| c.baseline_sp),
+        scope_added_sp: change.as_ref().map_or(0.0, |c| c.added_sp),
+        scope_removed_sp: change.as_ref().map_or(0.0, |c| c.removed_sp),
+        scope_reestimated_sp: change.as_ref().map_or(0.0, |c| c.reestimated_sp),
         descoped_sp: b.descoped_sp,
         unestimated_count: b.unestimated_count,
         imputed_ratio: if b.total_sp > 0.0 {
@@ -108,7 +117,14 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
     Ok(DashboardData {
         kpis,
         gantt: timeline::gantt(inc, &bundle.epics, &bundle.issues, today),
-        burnup: timeline::burnup(inc, &sprints, &scope, &bundle.snapshots, now),
+        burnup: timeline::burnup(
+            inc,
+            &sprints,
+            &scope,
+            &bundle.snapshots,
+            bundle.baseline.as_ref().map(|b| b.total_sp()),
+            now,
+        ),
         sprint_completion: timeline::sprint_completion(&sprints, &bundle.issues),
         insights: insights::generate(inc, &bundle.epics, &bundle.issues, &sprints, today),
         sprints: sorted_sprints(sprints),
@@ -123,7 +139,7 @@ pub fn get_epics(state: State<'_, AppState>, increment_id: i64) -> AppResult<Vec
     let bundle = load(&state, increment_id)?;
     let today = Utc::now().date_naive();
     let inc = &bundle.increment;
-    let sprints = increment_sprints(inc, bundle.sprints, &naming);
+    let sprints = increment_sprints(inc, bundle.sprints, &bundle.increment_sprint_ids, &naming);
 
     let mut rows: Vec<EpicListRow> = bundle
         .epics
@@ -166,7 +182,7 @@ pub fn get_epic_detail(
         .flat_map(|i| i.sprints.iter().map(|l| l.sprint_id))
         .collect();
     let sprints: Vec<Sprint> = sorted_sprints(
-        increment_sprints(&bundle.increment, bundle.sprints, &naming)
+        increment_sprints(&bundle.increment, bundle.sprints, &bundle.increment_sprint_ids, &naming)
             .into_iter()
             .filter(|s| referenced.contains(&s.id))
             .collect(),
@@ -191,7 +207,7 @@ pub fn get_sprints(
 ) -> AppResult<Vec<SprintCompletionPoint>> {
     let naming = load_sprint_naming(&state);
     let bundle = load(&state, increment_id)?;
-    let sprints = increment_sprints(&bundle.increment, bundle.sprints, &naming);
+    let sprints = increment_sprints(&bundle.increment, bundle.sprints, &bundle.increment_sprint_ids, &naming);
     Ok(timeline::sprint_completion(&sprints, &bundle.issues))
 }
 
@@ -244,8 +260,29 @@ pub fn get_sprint_detail(
 
 #[tauri::command]
 pub fn get_spillover(state: State<'_, AppState>, increment_id: i64) -> AppResult<SpilloverReport> {
+    let naming = load_sprint_naming(&state);
     let bundle = load(&state, increment_id)?;
-    Ok(spillover::report(&bundle.epics, &bundle.issues, &bundle.sprints))
+    // Per-sprint stats cover the increment's sprints; spilled issues still
+    // name every sprint they spilled from.
+    let in_increment = increment_sprints(
+        &bundle.increment,
+        bundle.sprints.clone(),
+        &bundle.increment_sprint_ids,
+        &naming,
+    );
+    Ok(spillover::report(&bundle.epics, &bundle.issues, &bundle.sprints, &in_increment))
+}
+
+/// Scope added, removed and re-estimated since the baseline; `None` until
+/// the baseline is frozen (first sync on or after the start date).
+#[tauri::command]
+pub fn get_scope_change(state: State<'_, AppState>, increment_id: i64) -> AppResult<Option<ScopeChange>> {
+    let bundle = load(&state, increment_id)?;
+    let current = increment_scope(&bundle.increment, &bundle.epics, &bundle.issues);
+    Ok(bundle
+        .baseline
+        .as_ref()
+        .map(|base| scope::scope_change(&bundle.increment, base, &current)))
 }
 
 // ---------------------------------------------------------------------------

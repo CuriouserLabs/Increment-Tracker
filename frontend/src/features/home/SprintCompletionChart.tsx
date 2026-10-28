@@ -1,5 +1,6 @@
-// Per-sprint commitment reliability: done vs spilled (stacked), with
-// mid-sprint additions as a separate thin bar. Click a bar to drill in.
+// Per-sprint commitment reliability. Left stack = what was committed at
+// sprint start (done / not done), right stack = what was added mid-sprint
+// (done / not done) — each SP counted once. Click a bar to drill in.
 
 import {
   Bar,
@@ -20,12 +21,18 @@ export function SprintCompletionChart({ points }: { points: SprintCompletionPoin
   const open = (p: SprintCompletionPoint | undefined) => {
     if (p) navigate(`/sprints/${p.sprintId}`);
   };
+  const data = points.map((p) => ({
+    ...p,
+    committedOpenSp: p.committedSp - p.committedDoneSp,
+    addedOpenSp: p.addedSp - p.addedDoneSp,
+  }));
+  const bar = { onClick: (d: unknown) => open(d as SprintCompletionPoint) };
 
   return (
     <div className="card">
-      <h3>Sprint completion — done vs spilled</h3>
+      <h3>Sprint completion — committed vs added</h3>
       <ResponsiveContainer width="100%" height={220}>
-        <BarChart data={points} margin={{ top: 4, right: 12, bottom: 0, left: -16 }}>
+        <BarChart data={data} margin={{ top: 4, right: 12, bottom: 0, left: -16 }}>
           <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" />
           <XAxis dataKey="name" stroke="var(--text-faint)" fontSize={11} />
           <YAxis stroke="var(--text-faint)" fontSize={11} />
@@ -39,21 +46,16 @@ export function SprintCompletionChart({ points }: { points: SprintCompletionPoin
             labelStyle={{ color: "var(--text)" }}
           />
           <Legend wrapperStyle={{ fontSize: 12 }} />
+          <Bar dataKey="committedDoneSp" name="Committed, done" stackId="committed" fill="var(--good)" {...bar} />
+          <Bar dataKey="committedOpenSp" name="Committed, not done" stackId="committed" fill="var(--bad)" {...bar} />
+          <Bar dataKey="addedDoneSp" name="Added, done" stackId="added" fill="var(--accent)" {...bar} />
           <Bar
-            dataKey="doneSp"
-            name="Done"
-            stackId="committed"
-            fill="var(--good)"
-            onClick={(d: unknown) => open(d as SprintCompletionPoint)}
+            dataKey="addedOpenSp"
+            name="Added, not done"
+            stackId="added"
+            fill="var(--accent-soft)"
+            {...bar}
           />
-          <Bar
-            dataKey="spilledSp"
-            name="Spilled"
-            stackId="committed"
-            fill="var(--bad)"
-            onClick={(d: unknown) => open(d as SprintCompletionPoint)}
-          />
-          <Bar dataKey="addedSp" name="Added mid-sprint" fill="var(--accent)" barSize={6} />
         </BarChart>
       </ResponsiveContainer>
     </div>

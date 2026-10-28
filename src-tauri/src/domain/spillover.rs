@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use chrono::Utc;
 
-use super::model::{Issue, Sprint, SprintState, StatusCategory};
+use super::model::{Issue, Sprint, SprintState, StatusCategory, WorkOrigin};
 use super::progress::planned_issues;
 use super::view::{SpilledIssueRow, SpilloverReport, SprintCompletionPoint};
 
@@ -21,15 +21,17 @@ pub fn sprint_stats(sprint: &Sprint, issues: &[Issue]) -> SprintCompletionPoint 
         name: sprint.name.clone(),
         state: sprint.state,
         committed_sp: 0.0,
+        committed_done_sp: 0.0,
         added_sp: 0.0,
+        added_done_sp: 0.0,
         done_sp: 0.0,
         spilled_sp: 0.0,
+        unplanned_sp: 0.0,
         completion_rate: 0.0,
         spillover_rate: 0.0,
         committed_count: 0,
         spilled_count: 0,
     };
-    let mut committed_done_sp = 0.0;
 
     for issue in issues.iter().filter(|i| i.in_scope()) {
         let Some(link) = issue.sprints.iter().find(|l| l.sprint_id == sprint.id) else {
@@ -45,24 +47,28 @@ pub fn sprint_stats(sprint: &Sprint, issues: &[Issue]) -> SprintCompletionPoint 
             p.committed_sp += sp;
             p.committed_count += 1;
             if done_here {
-                committed_done_sp += sp;
+                p.committed_done_sp += sp;
             }
         } else {
             p.added_sp += sp;
+            if done_here {
+                p.added_done_sp += sp;
+            }
         }
-        if done_here {
-            p.done_sp += sp;
+        if issue.origin != WorkOrigin::Planned {
+            p.unplanned_sp += sp;
         }
         if sprint.state == SprintState::Closed && link.done_at_close == Some(false) {
             p.spilled_sp += sp;
             p.spilled_count += 1;
         }
     }
+    p.done_sp = p.committed_done_sp + p.added_done_sp;
 
     if p.committed_sp > 0.0 {
-        p.completion_rate = committed_done_sp / p.committed_sp;
+        p.completion_rate = p.committed_done_sp / p.committed_sp;
         if sprint.state == SprintState::Closed {
-            p.spillover_rate = (p.committed_sp - committed_done_sp) / p.committed_sp;
+            p.spillover_rate = (p.committed_sp - p.committed_done_sp) / p.committed_sp;
         }
     }
     p
@@ -78,7 +84,14 @@ pub fn carried_forward_sp(issues: &[Issue]) -> f64 {
         .sum()
 }
 
-pub fn report(epics: &[super::model::Epic], issues: &[Issue], sprints: &[Sprint]) -> SpilloverReport {
+/// `sprints` are all known sprints (for naming where issues spilled);
+/// `increment_sprints` the ones per-sprint stats are reported for.
+pub fn report(
+    epics: &[super::model::Epic],
+    issues: &[Issue],
+    sprints: &[Sprint],
+    increment_sprints: &[Sprint],
+) -> SpilloverReport {
     let names: HashMap<i64, String> = sprints.iter().map(|s| (s.id, s.name.clone())).collect();
     let spilled_sprints = |i: &Issue| -> Vec<String> {
         i.sprints
@@ -117,7 +130,7 @@ pub fn report(epics: &[super::model::Epic], issues: &[Issue], sprints: &[Sprint]
         .cloned()
         .collect();
 
-    let mut closed: Vec<&Sprint> = sprints
+    let mut closed: Vec<&Sprint> = increment_sprints
         .iter()
         .filter(|s| s.state != SprintState::Future)
         .collect();
@@ -164,11 +177,18 @@ mod tests {
         let mut added = issue("A-3", "E-1", 8.0, Done);
         added.sprints = vec![link(1, false, Some(true))];
 
-        let stats = sprint_stats(&s1, &[done, spilled, added]);
+        let mut bug = issue("B-1", "", 2.0, InProgress);
+        bug.origin = WorkOrigin::NoEpic;
+        bug.sprints = vec![link(1, false, Some(false))];
+
+        let stats = sprint_stats(&s1, &[done, spilled, added, bug]);
         assert_eq!(stats.committed_sp, 8.0); // 5 + 3
-        assert_eq!(stats.added_sp, 8.0);
+        assert_eq!(stats.committed_done_sp, 5.0);
+        assert_eq!(stats.added_sp, 10.0); // 8 + the unplanned bug's 2
+        assert_eq!(stats.added_done_sp, 8.0);
         assert_eq!(stats.done_sp, 13.0); // 5 committed + 8 added
-        assert_eq!(stats.spilled_sp, 3.0);
+        assert_eq!(stats.spilled_sp, 5.0); // committed 3 + added bug 2
+        assert_eq!(stats.unplanned_sp, 2.0);
         // Rates use the commitment denominator only.
         assert!((stats.completion_rate - 5.0 / 8.0).abs() < 1e-9);
         assert!((stats.spillover_rate - 3.0 / 8.0).abs() < 1e-9);
@@ -210,7 +230,10 @@ mod tests {
         single.spill_count = 1;
 
         let epics = vec![epic("E-1", "Epic One")];
-        let r = report(&epics, &[chronic, single], &sprints);
+        // Only S2 is this increment's; S1 still names where A-1 spilled.
+        let r = report(&epics, &[chronic, single], &sprints, &sprints[1..]);
+        assert_eq!(r.per_sprint.len(), 1);
+        assert_eq!(r.per_sprint[0].name, "S2");
         assert_eq!(r.all.len(), 2);
         assert_eq!(r.all[0].issue.key, "A-1"); // spill count beats SP
         assert_eq!(r.all[0].sprint_names, vec!["S1", "S2"]);

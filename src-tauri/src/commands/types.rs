@@ -69,6 +69,9 @@ pub struct SettingsView {
     pub epic_children_clause: Option<String>,
     pub sprint_naming: SprintNaming,
     pub done_definition: DoneDefinition,
+    /// Boards whose sprints define each increment's sprints; empty = use the
+    /// sprint-name convention.
+    pub boards: Vec<BoardRef>,
     pub increments: Vec<Increment>,
     #[ts(type = "number | null")]
     pub active_increment_id: Option<i64>,
@@ -113,12 +116,25 @@ pub struct JqlValidation {
     pub notice: Option<String>,
 }
 
+/// A Jira scrum board the team's sprints run on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct BoardRef {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct SyncSummary {
     pub epics: u32,
     pub issues: u32,
+    /// Issues found in the increment's sprints outside its epics.
+    pub unplanned_issues: u32,
+    /// Sprints the increment runs in.
     pub sprints: u32,
     #[ts(type = "number")]
     pub duration_ms: u64,

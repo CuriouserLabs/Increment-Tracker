@@ -15,7 +15,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::model::{Epic, Increment, Issue, StatusCategory, StatusEvent};
+use super::model::{Epic, Increment, Issue, StatusCategory, StatusEvent, WorkOrigin};
 
 /// Share of items that must carry an estimate before story points are a
 /// fair measure; below it progress counts items.
@@ -163,6 +163,7 @@ fn stand_in(epic: &Epic) -> Issue {
     Issue {
         key: epic.key.clone(),
         epic_key: epic.key.clone(),
+        origin: WorkOrigin::Planned,
         issue_type: "Epic".into(),
         summary: epic.name.clone(),
         sp: epic.sp,
@@ -239,16 +240,9 @@ pub fn planned_issues(epics: &[Epic], issues: &[Issue]) -> Vec<Issue> {
         .collect()
 }
 
-/// The work an increment is measured on: every planned epic's items (its
-/// children, or the epic itself when childless), minus work delivered
-/// before the increment started — a carried-over epic's earlier progress
-/// belongs to the increment that delivered it.
-pub fn increment_scope(increment: &Increment, epics: &[Epic], issues: &[Issue]) -> Vec<Issue> {
-    let start = increment
-        .start_date
-        .and_hms_opt(0, 0, 0)
-        .expect("midnight is a valid time")
-        .and_utc();
+/// Every planned epic's items: its children, or the epic itself when it
+/// has none.
+pub fn planned_items(epics: &[Epic], issues: &[Issue]) -> Vec<Issue> {
     let mut by_epic: HashMap<&str, Vec<Issue>> = HashMap::new();
     for i in issues {
         by_epic.entry(i.epic_key.as_str()).or_default().push(i.clone());
@@ -257,6 +251,20 @@ pub fn increment_scope(increment: &Increment, epics: &[Epic], issues: &[Issue]) 
         .iter()
         .filter(|e| !e.removed_from_plan)
         .flat_map(|e| epic_items(e, by_epic.get(e.key.as_str()).map(Vec::as_slice).unwrap_or(&[])))
+        .collect()
+}
+
+/// The work an increment is measured on: every planned epic's items minus
+/// work delivered before the increment started — a carried-over epic's
+/// earlier progress belongs to the increment that delivered it.
+pub fn increment_scope(increment: &Increment, epics: &[Epic], issues: &[Issue]) -> Vec<Issue> {
+    let start = increment
+        .start_date
+        .and_hms_opt(0, 0, 0)
+        .expect("midnight is a valid time")
+        .and_utc();
+    planned_items(epics, issues)
+        .into_iter()
         .filter(|i| !(i.is_done() && i.done_at.is_some_and(|at| at < start)))
         .collect()
 }

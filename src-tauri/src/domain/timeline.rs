@@ -72,18 +72,25 @@ pub fn gantt(
     rows
 }
 
-/// Burn-up: one point per closed sprint end (within the increment) plus a
-/// "Now" point. Done line replays status history; scope line follows sync
-/// snapshots (so scope creep is visible); ideal line is linear to total scope.
+/// Burn-up over the increment's scope (work still open at its start): a
+/// point at the start, at each sprint close within the increment, now, and
+/// the end as the target. The done line replays status history; the scope
+/// line starts at the baseline and follows sync snapshots, so scope creep
+/// shows as a rising ceiling; the ideal line is the share of the scope known
+/// at each point that linear progress would have delivered.
 pub fn burnup(
     increment: &Increment,
     sprints: &[Sprint],
-    issues: &[Issue],
+    scope: &[Issue],
     snapshots: &[Snapshot],
+    baseline_sp: Option<f64>,
     now: DateTime<Utc>,
 ) -> Vec<BurnupPoint> {
-    let in_scope: Vec<&Issue> = issues.iter().filter(|i| i.in_scope()).collect();
+    let in_scope: Vec<&Issue> = scope.iter().filter(|i| i.in_scope()).collect();
     let total_scope: f64 = in_scope.iter().map(|i| i.effective_sp).sum();
+    let inc_start = increment.start_date;
+    let inc_end = increment.end_date;
+    let start = inc_start.and_hms_opt(0, 0, 0).expect("midnight is a valid time").and_utc();
 
     let done_at = |t: DateTime<Utc>| -> f64 {
         in_scope
@@ -92,60 +99,56 @@ pub fn burnup(
             .map(|i| i.effective_sp)
             .sum()
     };
-    let mut sorted_snaps: Vec<&Snapshot> = snapshots.iter().collect();
-    sorted_snaps.sort_by_key(|s| s.taken_at);
+    // Scope steps: the baseline at the start (else the first snapshot taken
+    // during the increment), then each later snapshot, then today's scope.
+    let mut during: Vec<&Snapshot> = snapshots.iter().filter(|s| s.taken_at > start).collect();
+    during.sort_by_key(|s| s.taken_at);
+    let at_start = baseline_sp
+        .or_else(|| during.first().map(|s| s.scope_sp))
+        .unwrap_or(total_scope);
     let scope_at = |t: DateTime<Utc>| -> f64 {
-        sorted_snaps
+        if t >= now {
+            return total_scope;
+        }
+        during
             .iter()
             .rev()
             .find(|s| s.taken_at <= t)
             .map(|s| s.scope_sp)
-            .unwrap_or(total_scope)
+            .unwrap_or(at_start)
+    };
+    let point = |label: String, t: DateTime<Utc>| {
+        let scope_sp = scope_at(t);
+        BurnupPoint {
+            label,
+            date: t.date_naive(),
+            done_sp: Some(done_at(t)),
+            scope_sp,
+            ideal_sp: scope_sp * expected_progress(inc_start, inc_end, t.date_naive()),
+        }
     };
 
-    let inc_start = increment.start_date;
-    let inc_end = increment.end_date;
-    let ideal_at = |d: NaiveDate| total_scope * expected_progress(inc_start, inc_end, d);
+    let mut points: Vec<BurnupPoint> = vec![point("Start".into(), start)];
 
-    let mut points: Vec<BurnupPoint> = Vec::new();
-    // Start anchor.
-    points.push(BurnupPoint {
-        label: "Start".into(),
-        date: inc_start,
-        done_sp: 0.0,
-        scope_sp: scope_at(inc_start.and_hms_opt(0, 0, 0).unwrap().and_utc()),
-        ideal_sp: 0.0,
-    });
-
-    let mut closed: Vec<&Sprint> = sprints
+    let mut closed: Vec<(&Sprint, DateTime<Utc>)> = sprints
         .iter()
-        .filter(|s| {
-            s.state == SprintState::Closed
-                && s.end_date
-                    .map(|e| e.date_naive() >= inc_start && e.date_naive() <= inc_end && e <= now)
-                    .unwrap_or(false)
-        })
+        .filter(|s| s.state == SprintState::Closed)
+        .filter_map(|s| s.closed_at().map(|at| (s, at)))
+        .filter(|(_, at)| *at > start && at.date_naive() <= inc_end && *at <= now)
         .collect();
-    closed.sort_by_key(|s| s.end_date);
+    closed.sort_by_key(|(_, at)| *at);
+    points.extend(closed.into_iter().map(|(s, at)| point(s.name.clone(), at)));
 
-    for s in closed {
-        let end = s.end_date.unwrap();
-        points.push(BurnupPoint {
-            label: s.name.clone(),
-            date: end.date_naive(),
-            done_sp: done_at(end),
-            scope_sp: scope_at(end),
-            ideal_sp: ideal_at(end.date_naive()),
-        });
+    if now.date_naive() <= inc_end && now > start {
+        points.push(point("Now".into(), now));
     }
-
-    if now.date_naive() <= inc_end {
+    if now.date_naive() < inc_end {
         points.push(BurnupPoint {
-            label: "Now".into(),
-            date: now.date_naive(),
-            done_sp: done_at(now),
-            scope_sp: scope_at(now),
-            ideal_sp: ideal_at(now.date_naive()),
+            label: "End".into(),
+            date: inc_end,
+            done_sp: None,
+            scope_sp: total_scope,
+            ideal_sp: total_scope,
         });
     }
     points
@@ -241,12 +244,31 @@ mod tests {
         b.status_events = vec![StatusEvent { at: dt(2026, 2, 10), from: New, to: Done }];
         a.sprints = vec![IssueSprint { sprint_id: 1, was_committed: true, added_mid_sprint: false, done_at_close: Some(true) }];
 
-        let points = burnup(&inc, &[s1], &[a, b], &[], dt(2026, 2, 15));
-        assert_eq!(points.len(), 3); // Start, S1, Now
-        assert_eq!(points[1].label, "S1");
-        assert_eq!(points[1].done_sp, 5.0); // only A-1 done by S1 close
-        assert_eq!(points[2].done_sp, 13.0);
+        let points = burnup(&inc, &[s1], &[a, b], &[], None, dt(2026, 2, 15));
+        let labels: Vec<&str> = points.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(labels, vec!["Start", "S1", "Now", "End"]);
+        assert_eq!(points[0].done_sp, Some(0.0));
+        assert_eq!(points[1].done_sp, Some(5.0)); // only A-1 done by S1 close
+        assert_eq!(points[2].done_sp, Some(13.0));
         assert_eq!(points[2].scope_sp, 13.0);
         assert!(points[2].ideal_sp > points[1].ideal_sp);
+        // The end is the target: no done value yet, ideal = scope.
+        assert_eq!(points[3].done_sp, None);
+        assert_eq!(points[3].ideal_sp, 13.0);
+    }
+
+    #[test]
+    fn burnup_scope_starts_at_the_baseline_without_a_fake_dip() {
+        let inc = increment();
+        // Closed late: the point sits at the actual close, Jan 21.
+        let mut s1 = sprint(1, "S1", SprintState::Closed, dt(2026, 1, 5), dt(2026, 1, 19));
+        s1.complete_date = Some(dt(2026, 1, 21));
+        let scope = vec![issue("A-1", "E-1", 5.0, New), issue("A-2", "E-1", 8.0, New)];
+        let snapshot = Snapshot { taken_at: dt(2026, 2, 1), done_sp: 0.0, scope_sp: 12.0, in_progress_sp: 0.0 };
+        let points = burnup(&inc, &[s1], &scope, &[snapshot], Some(10.0), dt(2026, 2, 15));
+        let scopes: Vec<f64> = points.iter().map(|p| p.scope_sp).collect();
+        // Start and S1 predate the first snapshot: baseline, not today's 13.
+        assert_eq!(scopes, vec![10.0, 10.0, 13.0, 13.0]);
+        assert_eq!(points[1].date, date(2026, 1, 21));
     }
 }

@@ -66,7 +66,7 @@ impl SprintNaming {
 }
 
 /// True when a sprint's date span overlaps the increment's window.
-fn overlaps_increment(sprint: &Sprint, increment: &Increment) -> bool {
+pub fn overlaps_increment(sprint: &Sprint, increment: &Increment) -> bool {
     let start = sprint.start_date.map(|d| d.date_naive());
     let end = sprint.end_date.map(|d| d.date_naive());
     // Treat a one-sided span as a point at the known endpoint.

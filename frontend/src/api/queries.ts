@@ -19,6 +19,8 @@ export const keys = {
   sprints: (inc: number) => ["sprints", inc] as const,
   sprint: (inc: number, id: number) => ["sprint", inc, id] as const,
   spillover: (inc: number) => ["spillover", inc] as const,
+  scope: (inc: number) => ["scope", inc] as const,
+  boards: ["boards"] as const,
 };
 
 export function useSettings() {
@@ -69,6 +71,14 @@ export function useSpillover(incrementId: number | null) {
   return useQuery({
     queryKey: keys.spillover(incrementId ?? -1),
     queryFn: () => api.getSpillover(incrementId!),
+    enabled: incrementId != null,
+  });
+}
+
+export function useScopeChange(incrementId: number | null) {
+  return useQuery({
+    queryKey: keys.scope(incrementId ?? -1),
+    queryFn: () => api.getScopeChange(incrementId!),
     enabled: incrementId != null,
   });
 }

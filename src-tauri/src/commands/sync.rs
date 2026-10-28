@@ -4,19 +4,22 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use chrono::{DateTime, Utc};
 use tauri::{AppHandle, Emitter, State};
 
-use crate::domain::model::{DoneDefinition, Sprint, SprintState};
-use crate::domain::{mapper, progress};
+use crate::domain::model::{DoneDefinition, Sprint, SprintState, WorkOrigin};
+use crate::domain::sprint_naming::SprintNaming;
+use crate::domain::{mapper, progress, scope};
 use crate::error::{AppError, AppResult};
-use crate::jira::dto::IssueDto;
+use crate::jira::client::JiraClient;
+use crate::jira::dto::{IssueDto, SprintDto};
 use crate::jira::fields::FieldMapping;
 use crate::jira::search;
 use crate::store::cache;
 use crate::AppState;
 
 use super::settings::{ensure_epic_jql, DEFAULT_BLOCKED_STATUSES};
-use super::types::{SyncProgress, SyncSummary};
+use super::types::{BoardRef, SyncProgress, SyncSummary};
 use super::{build_client, load_connection_config, load_json_setting};
 
 const EPIC_KEY_CHUNK: usize = 50;
@@ -43,7 +46,19 @@ pub async fn sync_increment(
     let mut warnings: Vec<String> = Vec::new();
 
     // -- Load configuration (scoped so the DB lock never crosses an await) --
-    let (cfg, mapping, blocked, done, children_clause, increment, earlier_increments, cached_epic_keys) = {
+    let (
+        cfg,
+        mapping,
+        blocked,
+        done,
+        children_clause,
+        increment,
+        earlier_increments,
+        cached_epic_keys,
+        boards,
+        naming,
+        has_baseline,
+    ) = {
         let conn = state.db.lock().unwrap();
         let cfg = load_connection_config(&conn)?;
         let mapping: Option<FieldMapping> =
@@ -63,7 +78,22 @@ pub async fn sync_increment(
             .map(|i| i.name)
             .collect();
         let cached_epic_keys = cache::epic_keys(&conn, increment_id)?;
-        (cfg, mapping, blocked, done, clause, increment, earlier, cached_epic_keys)
+        let boards: Vec<BoardRef> = load_json_setting(&conn, super::KEY_BOARDS)?.unwrap_or_default();
+        let naming: SprintNaming = load_json_setting(&conn, super::KEY_SPRINT_NAMING)?.unwrap_or_default();
+        let has_baseline = cache::load_baseline(&conn, increment_id)?.is_some();
+        (
+            cfg,
+            mapping,
+            blocked,
+            done,
+            clause,
+            increment,
+            earlier,
+            cached_epic_keys,
+            boards,
+            naming,
+            has_baseline,
+        )
     };
     let client = build_client(&cfg)?;
 
@@ -165,38 +195,7 @@ pub async fn sync_increment(
     // A custom children clause can match the same issue more than once.
     let mut seen: HashSet<String> = HashSet::new();
     child_dtos.retain(|d| seen.insert(d.key.clone()));
-
-    // -- Full history where the embedded changelog was cut short --------------
-    let truncated: Vec<usize> = child_dtos
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| d.changelog.as_ref().is_some_and(|c| c.is_truncated()))
-        .map(|(idx, _)| idx)
-        .collect();
-    let mut history_failed: Vec<String> = Vec::new();
-    for (n, &idx) in truncated.iter().enumerate() {
-        emit_progress(
-            &app,
-            "history",
-            format!("Loading full history {} of {}", n + 1, truncated.len()),
-        );
-        let key = child_dtos[idx].key.clone();
-        match client.issue_changelog(&key).await {
-            Ok(histories) => {
-                if let Some(log) = child_dtos[idx].changelog.as_mut() {
-                    log.histories = histories;
-                }
-            }
-            Err(_) => history_failed.push(key),
-        }
-    }
-    if !history_failed.is_empty() {
-        warnings.push(format!(
-            "The full history of {} issue(s) could not be loaded ({}); their sprint and status history may be incomplete.",
-            history_failed.len(),
-            sample(&history_failed)
-        ));
-    }
+    let mut history_failed = complete_changelogs(&app, &client, &mut child_dtos).await;
 
     let mut mapped_issues: Vec<mapper::MappedIssue> = Vec::new();
     let mut dropped: Vec<String> = Vec::new();
@@ -216,18 +215,169 @@ pub async fn sync_increment(
         ));
     }
 
-    // -- Sprint metadata ------------------------------------------------------
+    // -- The increment's sprints ----------------------------------------------
     emit_progress(&app, "sprints", "Resolving sprint details…".into());
     let mut sprints: HashMap<i64, Sprint> = HashMap::new();
-    for m in &mapped_issues {
+    add_sprint_refs(&mut sprints, &mapped_issues);
+    let mut board_sprints: Vec<Sprint> = Vec::new();
+    for board in &boards {
+        match client.board_sprints(board.id).await {
+            Ok(list) => board_sprints.extend(
+                list.into_iter()
+                    .map(sprint_from_dto)
+                    // A board lists other boards' sprints its filter touches.
+                    .filter(|s| s.board_id.is_none_or(|b| b == board.id)),
+            ),
+            Err(e) => warnings.push(format!("Could not read the sprints of board \"{}\": {e}", board.name)),
+        }
+    }
+    for s in &board_sprints {
+        sprints.insert(s.id, s.clone());
+    }
+    let mut enriched: HashSet<i64> = HashSet::new();
+    enrich_sprints(&client, &mut sprints, &mut enriched).await;
+    let increment_sprint_ids = if board_sprints.is_empty() {
+        scope::increment_sprint_ids(&increment, sprints.values().cloned().collect(), Some(&naming))
+    } else {
+        scope::increment_sprint_ids(&increment, board_sprints, None)
+    };
+
+    // -- Everything else in those sprints (unplanned work) ----------------------
+    let mut unplanned = 0usize;
+    if !increment_sprint_ids.is_empty() {
+        emit_progress(&app, "unplanned", "Fetching the rest of the sprints' work…".into());
+        let ids: Vec<String> = increment_sprint_ids.iter().map(i64::to_string).collect();
+        let jql = format!(
+            "sprint in ({}) AND issuetype not in subTaskIssueTypes()",
+            ids.join(", ")
+        );
+        match search::search_all(&client, &jql, &issue_fields, true, |n, total| {
+            emit_progress(&app, "unplanned", format!("Fetched {n} of {total} sprint issues"));
+        })
+        .await
+        {
+            Ok(outcome) => {
+                let mut extra: Vec<IssueDto> = outcome
+                    .issues
+                    .into_iter()
+                    .filter(|d| seen.insert(d.key.clone()))
+                    .collect();
+                history_failed.extend(complete_changelogs(&app, &client, &mut extra).await);
+                for dto in &extra {
+                    let (epic_key, origin) = classify_sprint_issue(dto, &mapping, &wanted);
+                    let mut m = mapper::map_issue(dto, &epic_key, &mapping, &statuses, &blocked, &done);
+                    m.issue.origin = origin;
+                    unplanned += (origin != WorkOrigin::Planned) as usize;
+                    mapped_issues.push(m);
+                }
+            }
+            // Planned data is still good; report and carry on.
+            Err(e @ AppError::Jira { status: 400, .. }) => {
+                warnings.push(format!("Could not fetch the rest of the sprints' work: {e}"))
+            }
+            Err(e) => return Err(e),
+        }
+        add_sprint_refs(&mut sprints, &mapped_issues);
+        enrich_sprints(&client, &mut sprints, &mut enriched).await;
+    }
+    if !history_failed.is_empty() {
+        warnings.push(format!(
+            "The full history of {} issue(s) could not be loaded ({}); their sprint and status history may be incomplete.",
+            history_failed.len(),
+            sample(&history_failed)
+        ));
+    }
+
+    // -- Finalize domain objects ----------------------------------------------
+    let epic_linked_at: HashMap<String, DateTime<Utc>> = mapped_issues
+        .iter()
+        .filter_map(|m| m.epic_linked_at.map(|at| (m.issue.key.clone(), at)))
+        .collect();
+    let mut issues: Vec<_> = mapped_issues
+        .into_iter()
+        .map(|m| mapper::attach_sprints(m, &sprints))
+        .collect();
+    progress::impute_story_points(&mut issues);
+
+    // The baseline is frozen at the first sync on or after the start date.
+    let now = Utc::now();
+    let new_baseline = (!has_baseline && now.date_naive() >= increment.start_date).then(|| {
+        scope::Baseline {
+            taken_at: now,
+            items: scope::reconstruct_baseline(&increment, &epics, &issues, &epic_linked_at),
+        }
+    });
+
+    // -- Persist ----------------------------------------------------------------
+    emit_progress(&app, "store", "Saving to local cache…".into());
+    let sprint_list: Vec<Sprint> = sprints.into_values().collect();
+    let summary = {
+        let mut conn = state.db.lock().unwrap();
+        cache::save_sync_result(
+            &mut conn,
+            increment_id,
+            &epics,
+            &issues,
+            &sprint_list,
+            &increment_sprint_ids,
+            new_baseline.as_ref(),
+        )?;
+        SyncSummary {
+            epics: epics.len() as u32,
+            issues: issues.len() as u32,
+            unplanned_issues: unplanned as u32,
+            sprints: increment_sprint_ids.len() as u32,
+            duration_ms: started.elapsed().as_millis() as u64,
+            dropped_issues: dropped.len() as u32,
+            warnings,
+        }
+    };
+    emit_progress(&app, "done", "Sync complete".into());
+    Ok(summary)
+}
+
+/// Replace changelogs that Jira cut short with the full history. Returns the
+/// keys whose history couldn't be loaded.
+async fn complete_changelogs(app: &AppHandle, client: &JiraClient, dtos: &mut [IssueDto]) -> Vec<String> {
+    let truncated: Vec<usize> = dtos
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.changelog.as_ref().is_some_and(|c| c.is_truncated()))
+        .map(|(idx, _)| idx)
+        .collect();
+    let mut failed: Vec<String> = Vec::new();
+    for (n, &idx) in truncated.iter().enumerate() {
+        emit_progress(
+            app,
+            "history",
+            format!("Loading full history {} of {}", n + 1, truncated.len()),
+        );
+        let key = dtos[idx].key.clone();
+        match client.issue_changelog(&key).await {
+            Ok(histories) => {
+                if let Some(log) = dtos[idx].changelog.as_mut() {
+                    log.histories = histories;
+                }
+            }
+            Err(_) => failed.push(key),
+        }
+    }
+    failed
+}
+
+fn add_sprint_refs(sprints: &mut HashMap<i64, Sprint>, mapped: &[mapper::MappedIssue]) {
+    for m in mapped {
         for r in &m.sprint_refs {
             sprints
                 .entry(r.id)
                 .or_insert_with(|| mapper::sprint_from_ref(r));
         }
     }
-    // Enrich sprints whose dates the issue field didn't carry; tolerate
-    // per-sprint failures (board permissions vary).
+}
+
+/// Fill in sprints whose dates the issue field didn't carry, once per
+/// sprint; tolerate per-sprint failures (board permissions vary).
+async fn enrich_sprints(client: &JiraClient, sprints: &mut HashMap<i64, Sprint>, tried: &mut HashSet<i64>) {
     let incomplete: Vec<i64> = sprints
         .values()
         .filter(|s| {
@@ -236,52 +386,52 @@ pub async fn sync_increment(
                 || (s.state == SprintState::Closed && s.complete_date.is_none())
         })
         .map(|s| s.id)
+        .filter(|id| tried.insert(*id))
         .collect();
     for id in incomplete {
         if let Ok(dto) = client.sprint(id).await {
-            sprints.insert(
-                id,
-                Sprint {
-                    id: dto.id,
-                    name: dto.name,
-                    state: SprintState::from_jira(&dto.state),
-                    start_date: dto.start_date.as_deref().and_then(mapper::parse_jira_datetime),
-                    end_date: dto
-                        .end_date
-                        .as_deref()
-                        .or(dto.complete_date.as_deref())
-                        .and_then(mapper::parse_jira_datetime),
-                    complete_date: dto.complete_date.as_deref().and_then(mapper::parse_jira_datetime),
-                    board_id: dto.origin_board_id,
-                },
-            );
+            sprints.insert(id, sprint_from_dto(dto));
         }
     }
+}
 
-    // -- Finalize domain objects ----------------------------------------------
-    let mut issues: Vec<_> = mapped_issues
-        .into_iter()
-        .map(|m| mapper::attach_sprints(m, &sprints))
-        .collect();
-    progress::impute_story_points(&mut issues);
+fn sprint_from_dto(dto: SprintDto) -> Sprint {
+    Sprint {
+        id: dto.id,
+        name: dto.name,
+        state: SprintState::from_jira(&dto.state),
+        start_date: dto.start_date.as_deref().and_then(mapper::parse_jira_datetime),
+        end_date: dto
+            .end_date
+            .as_deref()
+            .or(dto.complete_date.as_deref())
+            .and_then(mapper::parse_jira_datetime),
+        complete_date: dto.complete_date.as_deref().and_then(mapper::parse_jira_datetime),
+        board_id: dto.origin_board_id,
+    }
+}
 
-    // -- Persist ----------------------------------------------------------------
-    emit_progress(&app, "store", "Saving to local cache…".into());
-    let sprint_list: Vec<Sprint> = sprints.into_values().collect();
-    let summary = {
-        let mut conn = state.db.lock().unwrap();
-        cache::save_sync_result(&mut conn, increment_id, &epics, &issues, &sprint_list)?;
-        SyncSummary {
-            epics: epics.len() as u32,
-            issues: issues.len() as u32,
-            sprints: sprint_list.len() as u32,
-            duration_ms: started.elapsed().as_millis() as u64,
-            dropped_issues: dropped.len() as u32,
-            warnings,
-        }
-    };
-    emit_progress(&app, "done", "Sync complete".into());
-    Ok(summary)
+/// Where an issue found through the sprint query belongs: under an
+/// increment epic the children query missed, under some other epic, or
+/// nowhere.
+fn classify_sprint_issue(dto: &IssueDto, mapping: &FieldMapping, wanted: &HashSet<&str>) -> (String, WorkOrigin) {
+    if let Some(epic_key) = resolve_epic_key(dto, mapping, wanted) {
+        return (epic_key, WorkOrigin::Planned);
+    }
+    let epic_link = mapping
+        .epic_link
+        .as_ref()
+        .and_then(|id| dto.fields.get(id))
+        .and_then(|v| v.as_str());
+    let parent = dto
+        .fields
+        .get("parent")
+        .and_then(|p| p.get("key"))
+        .and_then(|k| k.as_str());
+    match epic_link.or(parent) {
+        Some(key) => (key.to_string(), WorkOrigin::OtherEpic),
+        None => (String::new(), WorkOrigin::NoEpic),
+    }
 }
 
 /// JQL for the children of `keys` (comma-separated epic keys). Without a
@@ -384,6 +534,20 @@ mod tests {
         // A sub-task: its parent is a story, not an increment epic.
         let subtask = dto("A-9", json!({ "parent": { "key": "A-1" } }));
         assert_eq!(resolve_epic_key(&subtask, &mapping(Some("customfield_10014")), &wanted), None);
+    }
+
+    #[test]
+    fn sprint_work_is_classified_against_the_plan() {
+        let wanted: HashSet<&str> = ["E-1"].into_iter().collect();
+        let m = mapping(Some("customfield_10014"));
+        let missed = dto("A-1", json!({ "customfield_10014": "E-1" }));
+        assert_eq!(classify_sprint_issue(&missed, &m, &wanted), ("E-1".into(), WorkOrigin::Planned));
+        let support = dto("S-1", json!({ "customfield_10014": "SUP-7" }));
+        assert_eq!(classify_sprint_issue(&support, &m, &wanted), ("SUP-7".into(), WorkOrigin::OtherEpic));
+        let cloud = dto("S-2", json!({ "parent": { "key": "BAU-3" } }));
+        assert_eq!(classify_sprint_issue(&cloud, &m, &wanted), ("BAU-3".into(), WorkOrigin::OtherEpic));
+        let bug = dto("B-1", json!({}));
+        assert_eq!(classify_sprint_issue(&bug, &m, &wanted), (String::new(), WorkOrigin::NoEpic));
     }
 
     #[test]

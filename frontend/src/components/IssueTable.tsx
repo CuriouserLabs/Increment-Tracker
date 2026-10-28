@@ -50,6 +50,10 @@ export function IssueTable({ issues, sprints = [], onOpen, emptyMessage }: Props
       width: "200px",
       render: (i) => (
         <span className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+          {i.origin === "other_epic" && (
+            <Badge kind="unplanned" title={`Outside the increment plan — epic ${i.epicKey}`} />
+          )}
+          {i.origin === "no_epic" && <Badge kind="unplanned" title="Outside the increment plan — no epic" />}
           {i.spillCount >= 1 && <Badge kind="spill" count={i.spillCount} />}
           {i.blocked && <Badge kind="blocked" />}
           {i.reopened && <Badge kind="reopened" />}

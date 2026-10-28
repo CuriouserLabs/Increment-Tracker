@@ -6,7 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { useDashboard, useSettings } from "@/api/queries";
 import { EmptyState } from "@/components/EmptyState";
 import { KpiCard } from "@/components/KpiCard";
-import { fmtPct, fmtSp, timeAgo } from "@/lib/format";
+import { fmtPct, fmtSigned, fmtSp, timeAgo } from "@/lib/format";
 import { useUiStore } from "@/store/ui";
 import { BurnupChart } from "./BurnupChart";
 import { GanttChart } from "./GanttChart";
@@ -100,13 +100,17 @@ export function HomePage() {
         />
         <KpiCard
           label="Scope change"
-          value={`+${fmtSp(kpis.scopeAddedSp)} / −${fmtSp(kpis.scopeRemovedSp)}`}
-          sub={
-            kpis.descopedSp > 0
-              ? `${fmtSp(kpis.descopedSp)} SP descoped`
-              : "since first sync"
+          value={
+            kpis.baselineSp == null
+              ? "—"
+              : `+${fmtSp(kpis.scopeAddedSp)} / −${fmtSp(kpis.scopeRemovedSp)}`
           }
-          onClick={() => navigate("/epics")}
+          sub={
+            kpis.baselineSp == null
+              ? `baseline is taken at the first sync from ${data.increment.startDate}`
+              : `vs ${fmtSp(kpis.baselineSp)} SP at start · ${fmtSigned(kpis.scopeReestimatedSp)} re-estimated`
+          }
+          onClick={() => navigate("/scope")}
         />
       </div>
 

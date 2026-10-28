@@ -38,6 +38,9 @@ pub struct MappedIssue {
     pub sprint_refs: Vec<SprintRef>,
     /// When (per changelog) each sprint id was first attached to the issue.
     pub sprint_added_at: HashMap<i64, DateTime<Utc>>,
+    /// When the issue was last attached to an epic; `None` when the
+    /// changelog has no record (linked since creation).
+    pub epic_linked_at: Option<DateTime<Utc>>,
 }
 
 /// Status → category lookup for current statuses and changelog replay.
@@ -230,20 +233,20 @@ fn parse_sprint_blob(s: &str) -> Option<SprintRef> {
 // Changelog parsing
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
 struct ParsedChangelog {
     status_events: Vec<StatusEvent>,
     sprint_added_at: HashMap<i64, DateTime<Utc>>,
+    epic_linked_at: Option<DateTime<Utc>>,
 }
 
 fn parse_changelog(changelog: Option<&ChangelogDto>, statuses: &StatusCategories) -> ParsedChangelog {
     let mut status_events: Vec<StatusEvent> = Vec::new();
     let mut sprint_added_at: HashMap<i64, DateTime<Utc>> = HashMap::new();
+    let mut epic_linked_at: Option<DateTime<Utc>> = None;
 
     let Some(log) = changelog else {
-        return ParsedChangelog {
-            status_events,
-            sprint_added_at,
-        };
+        return ParsedChangelog::default();
     };
 
     // Replay oldest first: embedded and paged changelogs don't agree on order.
@@ -279,6 +282,13 @@ fn parse_changelog(changelog: Option<&ChangelogDto>, statuses: &StatusCategories
                         }
                     }
                 }
+                // Data Center logs "Epic Link"; Cloud logs the parent change.
+                "epic link" | "parent" | "issueparentassociation" => {
+                    let linked = item.to.as_deref().is_some_and(|t| !t.trim().is_empty());
+                    if linked {
+                        epic_linked_at = Some(at);
+                    }
+                }
                 _ => {}
             }
         }
@@ -287,6 +297,7 @@ fn parse_changelog(changelog: Option<&ChangelogDto>, statuses: &StatusCategories
     ParsedChangelog {
         status_events,
         sprint_added_at,
+        epic_linked_at,
     }
 }
 
@@ -411,6 +422,7 @@ pub fn map_issue(
     let issue = Issue {
         key: dto.key.clone(),
         epic_key: epic_key.to_string(),
+        origin: WorkOrigin::Planned,
         issue_type: get_str(f, &["issuetype", "name"]).unwrap_or_default(),
         summary: get_str(f, &["summary"]).unwrap_or_default(),
         sp,
@@ -435,6 +447,7 @@ pub fn map_issue(
         issue,
         sprint_refs,
         sprint_added_at: parsed.sprint_added_at,
+        epic_linked_at: parsed.epic_linked_at,
     }
 }
 
@@ -724,6 +737,32 @@ mod tests {
     }
 
     #[test]
+    fn records_when_the_issue_joined_its_epic() {
+        let fields = json!({
+            "summary": "Moved in",
+            "status": { "name": "To Do", "statusCategory": { "key": "new" } },
+            "created": "2026-01-02T10:00:00.000+0000"
+        });
+        let log = json!({ "histories": [
+            { "created": "2026-01-20T10:00:00.000+0000",
+              "items": [{ "field": "Epic Link", "from": null, "to": "10500", "toString": "E-1" }] }
+        ]});
+        let m = map_issue(&issue_dto(fields.clone(), Some(log)), "E-1", &mapping(), &statuses(), &[], &DoneDefinition::default());
+        assert_eq!(m.epic_linked_at, Some(dt(2026, 1, 20) - Duration::hours(2)));
+
+        // Cloud logs the parent change instead.
+        let cloud = json!({ "histories": [
+            { "created": "2026-01-21T10:00:00.000+0000",
+              "items": [{ "field": "IssueParentAssociation", "from": null, "to": "10500" }] }
+        ]});
+        let m = map_issue(&issue_dto(fields.clone(), Some(cloud)), "E-1", &mapping(), &statuses(), &[], &DoneDefinition::default());
+        assert_eq!(m.epic_linked_at, Some(dt(2026, 1, 21) - Duration::hours(2)));
+
+        let m = map_issue(&issue_dto(fields, None), "E-1", &mapping(), &statuses(), &[], &DoneDefinition::default());
+        assert_eq!(m.epic_linked_at, None);
+    }
+
+    #[test]
     fn truncated_changelog_is_detected() {
         let full: ChangelogDto = serde_json::from_value(json!({ "histories": [], "total": 0 })).unwrap();
         let cut: ChangelogDto = serde_json::from_value(json!({
@@ -758,7 +797,7 @@ mod tests {
             from: StatusCategory::InProgress,
             to: StatusCategory::Done,
         }];
-        let mapped = MappedIssue { issue: i, sprint_refs: vec![sprint_ref(1)], sprint_added_at: HashMap::new() };
+        let mapped = MappedIssue { issue: i, sprint_refs: vec![sprint_ref(1)], sprint_added_at: HashMap::new(), epic_linked_at: None };
         let mut s1 = sprint(1, "S1", SprintState::Closed, dt(2026, 1, 5), dt(2026, 1, 16));
         s1.complete_date = Some(dt(2026, 1, 19));
         let issue = attach_sprints(mapped, &[(1, s1)].into_iter().collect());
@@ -773,6 +812,7 @@ mod tests {
             issue: i,
             sprint_refs: vec![sprint_ref(1), sprint_ref(3)],
             sprint_added_at: HashMap::new(),
+            epic_linked_at: None,
         };
         let mut future = sprint(3, "Pegasus 25:3", SprintState::Future, dt(2026, 2, 2), dt(2026, 2, 13));
         future.start_date = None;

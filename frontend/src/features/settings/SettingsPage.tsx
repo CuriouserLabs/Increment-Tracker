@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { useSettings } from "@/api/queries";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { BoardsSection } from "./BoardsSection";
 import { ConnectionSection } from "./ConnectionSection";
 import { DoneDefinitionSection } from "./DoneDefinitionSection";
 import { FieldMappingSection } from "./FieldMappingSection";
@@ -57,6 +58,7 @@ export function SettingsPage() {
       {connected && (
         <>
           <ProjectsSection settings={settings} />
+          <BoardsSection settings={settings} />
           <IncrementsSection settings={settings} />
           <FieldMappingSection settings={settings} />
           <DoneDefinitionSection settings={settings} />
@@ -100,11 +102,11 @@ export function SettingsPage() {
               <code>{"{keys}"}</code>.
             </p>
             <p className="faint">
-              Spilled issues carry old sprints from previous increments. The sprint
-              pattern identifies which increment a sprint belongs to — a regex with two
-              capture groups (increment number, then sprint number). The default matches
-              names like <code>Pegasus 25:2</code> (increment 25, sprint 2); only sprints
-              of the increment in view are shown as its sprints.
+              Used only when no team board is selected. Spilled issues carry old sprints
+              from previous increments. The sprint pattern identifies which increment a
+              sprint belongs to — a regex with two capture groups (increment number, then
+              sprint number). The default matches names like <code>Pegasus 25:2</code>
+              (increment 25, sprint 2). Changes apply on the next sync.
             </p>
             <button className="btn mt" onClick={saveAdvanced}>
               Save advanced settings

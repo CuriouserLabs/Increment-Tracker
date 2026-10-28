@@ -324,6 +324,16 @@ pass.
 
 *Fixes: A1, A5, A7, scope KPI, burn-up, sprint stats, spillover filtering.*
 
+**Status: done.** Limits:
+
+- Sub-tasks are left out of the sprint query (`issuetype not in subTaskIssueTypes()`).
+- Baseline estimates are the ones known when it is frozen. Epics removed from the plan
+  before the freeze aren't in it.
+- Spill counts on issues still cover every sprint an issue sat in, not just this
+  increment's.
+- The burn-up's scope line uses snapshots taken before Steps 1–3, so the first points
+  after the upgrade may step.
+
 - Sprint scoping by board and date window. Then fetch **all issues in the increment's
   sprints** (`sprint in (...)`, sub-tasks optional) and classify each as planned
   (increment epic), other epic, or no epic.

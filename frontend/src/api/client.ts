@@ -2,6 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  BoardRef,
   ConnectionTestResult,
   ConnectionView,
   DashboardData,
@@ -14,6 +15,7 @@ import type {
   JqlValidation,
   ProjectView,
   SaveConnectionInput,
+  ScopeChange,
   SettingsView,
   SpilloverReport,
   SprintCompletionPoint,
@@ -47,6 +49,9 @@ export const api = {
     invoke<void>("save_done_definition", { definition }),
   listJiraResolutions: () => invoke<string[]>("list_jira_resolutions"),
   listDoneStatuses: () => invoke<string[]>("list_done_statuses"),
+  listBoards: () => invoke<BoardRef[]>("list_boards"),
+  saveBoards: (boards: BoardRef[]) => invoke<void>("save_boards", { boards }),
+  resetBaseline: (incrementId: number) => invoke<void>("reset_baseline", { incrementId }),
   listIncrements: () => invoke<Increment[]>("list_increments"),
   saveIncrement: (input: IncrementInput) => invoke<Increment>("save_increment", { input }),
   deleteIncrement: (id: number) => invoke<void>("delete_increment", { id }),
@@ -70,4 +75,6 @@ export const api = {
     invoke<SprintDetail>("get_sprint_detail", { incrementId, sprintId }),
   getSpillover: (incrementId: number) =>
     invoke<SpilloverReport>("get_spillover", { incrementId }),
+  getScopeChange: (incrementId: number) =>
+    invoke<ScopeChange | null>("get_scope_change", { incrementId }),
 };

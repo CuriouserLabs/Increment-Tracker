@@ -32,6 +32,9 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     if version < 3 {
         conn.execute_batch(MIGRATE_V3)?;
     }
+    if version < 4 {
+        conn.execute_batch(MIGRATE_V4)?;
+    }
     Ok(())
 }
 
@@ -198,6 +201,32 @@ const MIGRATE_V3: &str = r#"
             COMMIT;
 "#;
 
+/// v4: sprint work from outside the plan (`issues.origin`), the sprints
+/// each increment runs in, and the scope baseline frozen at increment start.
+const MIGRATE_V4: &str = r#"
+            BEGIN;
+            ALTER TABLE issues ADD COLUMN origin TEXT NOT NULL DEFAULT 'planned';
+            CREATE TABLE increment_sprints (
+                increment_id INTEGER NOT NULL,
+                sprint_id    INTEGER NOT NULL,
+                PRIMARY KEY (increment_id, sprint_id)
+            );
+            CREATE TABLE baselines (
+                increment_id INTEGER PRIMARY KEY,
+                taken_at     TEXT NOT NULL
+            );
+            CREATE TABLE baseline_items (
+                increment_id INTEGER NOT NULL,
+                key          TEXT NOT NULL,
+                epic_key     TEXT NOT NULL,
+                summary      TEXT NOT NULL,
+                sp           REAL NOT NULL,
+                PRIMARY KEY (increment_id, key)
+            );
+            PRAGMA user_version = 4;
+            COMMIT;
+"#;
+
 pub fn get_setting(conn: &Connection, key: &str) -> AppResult<Option<String>> {
     let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
     let mut rows = stmt.query([key])?;
@@ -249,7 +278,7 @@ mod tests {
         assert_eq!(count("epics"), 0, "cache rebuilt on next sync");
         assert_eq!(count("sync_state"), 0, "increment shows as not yet synced");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
 
         // The same epic can now be cached for two increments.
         conn.execute_batch(

@@ -9,4 +9,13 @@ progress: number, basis: ProgressBasis, doneCount: number, totalCount: number, d
 /**
  * progress − expected_progress (negative = behind plan).
  */
-variance: number, carriedForwardSp: number, chronicSpillCount: number, scopeAddedSp: number, scopeRemovedSp: number, descopedSp: number, unestimatedCount: number, imputedRatio: number, };
+variance: number, carriedForwardSp: number, chronicSpillCount: number, 
+/**
+ * Scope at increment start; `None` until the baseline is frozen (first
+ * sync on or after the start date). The scope fields below are 0 then.
+ */
+baselineSp: number | null, scopeAddedSp: number, scopeRemovedSp: number, 
+/**
+ * Net re-estimation of baseline items (negative = shrunk).
+ */
+scopeReestimatedSp: number, descopedSp: number, unestimatedCount: number, imputedRatio: number, };

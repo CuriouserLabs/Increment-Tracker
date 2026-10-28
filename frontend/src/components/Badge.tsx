@@ -11,6 +11,7 @@ type Kind =
   | "removed"
   | "nochildren"
   | "mismatch"
+  | "unplanned"
   | "done";
 
 const GLYPHS: Record<Kind, string> = {
@@ -24,6 +25,7 @@ const GLYPHS: Record<Kind, string> = {
   removed: "✕",
   nochildren: "▢",
   mismatch: "≠",
+  unplanned: "◌",
   done: "✓",
 };
 
@@ -38,6 +40,7 @@ const LABELS: Record<Kind, string> = {
   removed: "removed from plan",
   nochildren: "no breakdown",
   mismatch: "status mismatch",
+  unplanned: "unplanned",
   done: "done",
 };
 

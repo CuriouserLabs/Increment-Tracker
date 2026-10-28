@@ -45,14 +45,23 @@ export function SprintDetailPage() {
 
       <div className="kpi-strip">
         <KpiCard label="Committed" value={`${fmtSp(data.stats.committedSp)} SP`} sub={`${data.stats.committedCount} issues`} />
-        <KpiCard label="Done" value={`${fmtSp(data.stats.doneSp)} SP`} sub={`completion ${fmtPct(data.stats.completionRate)}`} tone="good" />
+        <KpiCard
+          label="Done"
+          value={`${fmtSp(data.stats.doneSp)} SP`}
+          sub={`${fmtSp(data.stats.committedDoneSp)} of committed · completion ${fmtPct(data.stats.completionRate)}`}
+          tone="good"
+        />
         <KpiCard
           label="Spilled"
           value={`${fmtSp(data.stats.spilledSp)} SP`}
           sub={`spillover rate ${fmtPct(data.stats.spilloverRate)}`}
           tone={data.stats.spilledSp > 0 ? "bad" : "good"}
         />
-        <KpiCard label="Added mid-sprint" value={`+${fmtSp(data.stats.addedSp)} SP`} sub="excluded from commitment" />
+        <KpiCard
+          label="Added mid-sprint"
+          value={`+${fmtSp(data.stats.addedSp)} SP`}
+          sub={`excluded from commitment · ${fmtSp(data.stats.unplannedSp)} SP of the sprint is unplanned`}
+        />
       </div>
 
       {data.spilled.length > 0 && (

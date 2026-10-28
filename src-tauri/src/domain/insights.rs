@@ -14,6 +14,7 @@ const SPRINT_SPILL_WARN: f64 = 0.25;
 const PROJECTION_TARGET: f64 = 0.85;
 const OWNER_SHARE_WARN: f64 = 0.40;
 const IMPUTED_RATIO_WARN: f64 = 0.30;
+const UNPLANNED_SHARE_WARN: f64 = 0.30;
 
 pub fn generate(
     increment: &Increment,
@@ -24,17 +25,23 @@ pub fn generate(
 ) -> Vec<Insight> {
     let mut out: Vec<Insight> = Vec::new();
     let rows = gantt(increment, epics, issues, today);
-    // Sprint throughput counts all sprint work; increment totals only the plan.
-    let completion = sprint_completion(sprints, issues);
     let planned = planned_issues(epics, issues);
+    // Sprint health looks at everything in the sprints; projections only at
+    // the plan's share of the throughput, since that is what burns it down.
+    let completion = sprint_completion(sprints, issues);
     let closed: Vec<_> = completion
         .iter()
         .filter(|c| c.state == SprintState::Closed)
         .collect();
+    let planned_completion = sprint_completion(sprints, &planned);
 
-    // Median done-SP per closed sprint = the team's demonstrated throughput.
+    // Median planned done-SP per closed sprint = demonstrated throughput.
     let median_throughput: Option<f64> = {
-        let mut done: Vec<f64> = closed.iter().map(|c| c.done_sp).collect();
+        let mut done: Vec<f64> = planned_completion
+            .iter()
+            .filter(|c| c.state == SprintState::Closed)
+            .map(|c| c.done_sp)
+            .collect();
         if done.is_empty() {
             None
         } else {
@@ -96,6 +103,25 @@ pub fn generate(
                     remaining_sprints
                 ),
                 sp_impact: remaining_sp,
+            });
+        }
+    }
+
+    // --- Unplanned work ---------------------------------------------------------
+    if let Some(last) = closed.last() {
+        let sprint_sp = last.committed_sp + last.added_sp;
+        if sprint_sp > 0.0 && last.unplanned_sp / sprint_sp > UNPLANNED_SHARE_WARN {
+            out.push(Insight {
+                id: format!("unplanned-work:{}", last.sprint_id),
+                severity: InsightSeverity::Warning,
+                title: format!("Unplanned work in {}", last.name),
+                detail: format!(
+                    "{:.0}% of the sprint ({:.0} of {:.0} SP) was work outside the increment's epics.",
+                    last.unplanned_sp / sprint_sp * 100.0,
+                    last.unplanned_sp,
+                    sprint_sp
+                ),
+                sp_impact: last.unplanned_sp,
             });
         }
     }
@@ -339,6 +365,21 @@ mod tests {
         let at_risk = insights.iter().find(|i| i.id == "epic-at-risk:E-1").expect("fires");
         assert!(at_risk.detail.contains("3 of 4 items remain"), "{}", at_risk.detail);
         assert!(insights.iter().any(|i| i.title == "Too few estimates for story points"));
+    }
+
+    #[test]
+    fn unplanned_heavy_sprint_is_flagged() {
+        let inc = increment();
+        let epics = vec![epic("E-1", "Planned")];
+        let sprints = vec![sprint(1, "S1", SprintState::Closed, dt(2026, 1, 5), dt(2026, 1, 19))];
+        let mut planned = issue("A-1", "E-1", 3.0, Done);
+        planned.sprints = vec![link(1, Some(true))];
+        let mut support = issue("S-1", "", 6.0, Done);
+        support.origin = crate::domain::model::WorkOrigin::NoEpic;
+        support.sprints = vec![link(1, Some(true))];
+        let insights = generate(&inc, &epics, &[planned, support], &sprints, date(2026, 1, 25));
+        let i = insights.iter().find(|i| i.id == "unplanned-work:1").expect("fires");
+        assert!(i.detail.starts_with("67% of the sprint (6 of 9 SP)"), "{}", i.detail);
     }
 
     #[test]

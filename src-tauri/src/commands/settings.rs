@@ -9,7 +9,7 @@ use crate::AppState;
 
 use super::types::*;
 use super::{
-    build_client, load_connection_config, load_json_setting, KEY_BLOCKED_STATUSES,
+    build_client, load_connection_config, load_json_setting, KEY_BLOCKED_STATUSES, KEY_BOARDS,
     KEY_CONNECTION, KEY_DONE_DEFINITION, KEY_EPIC_CHILDREN_CLAUSE, KEY_FIELD_MAPPING, KEY_PROJECTS,
     KEY_SPRINT_NAMING,
 };
@@ -44,6 +44,7 @@ pub fn get_settings(state: State<'_, AppState>) -> AppResult<SettingsView> {
         epic_children_clause: db::get_setting(&conn, KEY_EPIC_CHILDREN_CLAUSE)?,
         sprint_naming: load_json_setting(&conn, KEY_SPRINT_NAMING)?.unwrap_or_default(),
         done_definition: load_json_setting(&conn, KEY_DONE_DEFINITION)?.unwrap_or_default(),
+        boards: load_json_setting(&conn, KEY_BOARDS)?.unwrap_or_default(),
         increments,
         active_increment_id,
     })
@@ -89,6 +90,45 @@ pub async fn list_done_statuses(state: State<'_, AppState>) -> AppResult<Vec<Str
         .filter(|s| s.status_category.as_ref().is_some_and(|c| c.key == "done"))
         .map(|s| s.name);
     Ok(sorted_unique(names))
+}
+
+/// Scrum boards of the selected projects (all boards when none are selected).
+#[tauri::command]
+pub async fn list_boards(state: State<'_, AppState>) -> AppResult<Vec<BoardRef>> {
+    let projects: Vec<String> = {
+        let conn = state.db.lock().unwrap();
+        load_json_setting(&conn, KEY_PROJECTS)?.unwrap_or_default()
+    };
+    let client = client_from_settings(&state)?;
+    let mut boards: Vec<BoardRef> = Vec::new();
+    let scopes: Vec<Option<&str>> = if projects.is_empty() {
+        vec![None]
+    } else {
+        projects.iter().map(|p| Some(p.as_str())).collect()
+    };
+    for project in scopes {
+        for b in client.boards(project).await? {
+            if !boards.iter().any(|known| known.id == b.id) {
+                boards.push(BoardRef { id: b.id, name: b.name });
+            }
+        }
+    }
+    boards.sort_by_key(|b| b.name.to_lowercase());
+    Ok(boards)
+}
+
+/// Takes effect on the next sync.
+#[tauri::command]
+pub fn save_boards(state: State<'_, AppState>, boards: Vec<BoardRef>) -> AppResult<()> {
+    let conn = state.db.lock().unwrap();
+    db::set_setting(&conn, KEY_BOARDS, &serde_json::to_string(&boards)?)
+}
+
+/// Forget an increment's scope baseline; the next sync freezes a new one.
+#[tauri::command]
+pub fn reset_baseline(state: State<'_, AppState>, increment_id: i64) -> AppResult<()> {
+    let conn = state.db.lock().unwrap();
+    cache::reset_baseline(&conn, increment_id)
 }
 
 fn client_from_settings(state: &State<'_, AppState>) -> AppResult<crate::jira::client::JiraClient> {

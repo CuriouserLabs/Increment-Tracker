@@ -4,6 +4,13 @@ export function fmtSp(n: number): string {
   return Number.isInteger(n) ? n.toString() : n.toFixed(1);
 }
 
+/** SP with an explicit sign: "+3", "−2", "0". */
+export function fmtSigned(n: number): string {
+  if (n > 0) return `+${fmtSp(n)}`;
+  if (n < 0) return `−${fmtSp(-n)}`;
+  return "0";
+}
+
 export function fmtPct(p: number): string {
   return `${Math.round(p * 100)}%`;
 }

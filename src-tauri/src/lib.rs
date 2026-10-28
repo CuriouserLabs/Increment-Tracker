@@ -47,6 +47,9 @@ pub fn run() {
             commands::settings::save_done_definition,
             commands::settings::list_jira_resolutions,
             commands::settings::list_done_statuses,
+            commands::settings::list_boards,
+            commands::settings::save_boards,
+            commands::settings::reset_baseline,
             commands::settings::list_increments,
             commands::settings::save_increment,
             commands::settings::delete_increment,
@@ -60,6 +63,7 @@ pub fn run() {
             commands::queries::get_sprints,
             commands::queries::get_sprint_detail,
             commands::queries::get_spillover,
+            commands::queries::get_scope_change,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Increment Tracker");
