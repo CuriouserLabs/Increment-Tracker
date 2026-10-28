@@ -10,6 +10,7 @@ type Kind =
   | "carried"
   | "removed"
   | "nochildren"
+  | "mismatch"
   | "done";
 
 const GLYPHS: Record<Kind, string> = {
@@ -22,6 +23,7 @@ const GLYPHS: Record<Kind, string> = {
   carried: "⤴",
   removed: "✕",
   nochildren: "▢",
+  mismatch: "≠",
   done: "✓",
 };
 
@@ -35,6 +37,7 @@ const LABELS: Record<Kind, string> = {
   carried: "carried over",
   removed: "removed from plan",
   nochildren: "no breakdown",
+  mismatch: "status mismatch",
   done: "done",
 };
 

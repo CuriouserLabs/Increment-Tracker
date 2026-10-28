@@ -122,6 +122,10 @@ impl JiraClient {
         self.get_json("/rest/api/2/status").await
     }
 
+    pub async fn resolutions(&self) -> AppResult<Vec<ResolutionDto>> {
+        self.get_json("/rest/api/2/resolution").await
+    }
+
     pub async fn sprint(&self, sprint_id: i64) -> AppResult<SprintDto> {
         self.get_json(&format!("/rest/agile/1.0/sprint/{sprint_id}"))
             .await

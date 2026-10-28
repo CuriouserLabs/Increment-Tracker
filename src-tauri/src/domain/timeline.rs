@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, NaiveDate, Utc};
 
 use super::model::{Epic, Increment, Issue, Snapshot, Sprint, SprintState, StatusCategory};
-use super::progress::{breakdown, expected_progress};
+use super::progress::{epic_breakdown, epic_status_note, expected_progress};
 use super::spillover::sprint_stats;
 use super::view::{BurnupPoint, GanttRow, SprintCompletionPoint};
 
@@ -32,27 +32,12 @@ pub fn gantt(
                 .map(|v| v.iter().map(|i| (*i).clone()).collect())
                 .unwrap_or_default();
             let no_children = children.is_empty();
-            let mut b = breakdown(&children);
-            if no_children {
-                // Fall back to the epic's own estimate and status — and badge
-                // it, because an epic without breakdown is a planning smell.
-                let sp = e.sp.unwrap_or(0.0);
-                b.total_sp = sp;
-                b.done_sp = if e.status_category == StatusCategory::Done {
-                    sp
-                } else {
-                    0.0
-                };
-                b.progress = if e.status_category == StatusCategory::Done {
-                    1.0
-                } else {
-                    0.0
-                };
-            }
+            // Same formula as the Epics table and epic detail.
+            let b = epic_breakdown(e, &children);
             let start = e.start_date.unwrap_or(increment.start_date);
             let end = e.end_date.unwrap_or(increment.end_date);
             let expected = expected_progress(start, end, today);
-            let done = b.progress >= 1.0 && b.total_sp > 0.0;
+            let done = b.progress >= 1.0;
             let spill_sp = children
                 .iter()
                 .filter(|i| i.in_scope() && !i.is_done() && i.spill_count >= 1)
@@ -65,15 +50,20 @@ pub fn gantt(
                 start_date: e.start_date,
                 end_date: e.end_date,
                 progress: b.progress,
+                in_progress: b.in_progress,
+                basis: b.basis,
                 done_sp: b.done_sp,
                 in_progress_sp: b.in_progress_sp,
                 total_sp: b.total_sp,
+                done_count: b.done_count,
+                total_count: b.total_count,
                 at_risk: !done && (expected - b.progress) > AT_RISK_LAG,
                 carried_over: e.carried_from.is_some(),
                 removed_from_plan: e.removed_from_plan,
                 spill_sp,
                 unestimated_count: b.unestimated_count,
                 no_children,
+                status_note: epic_status_note(e, &children),
             }
         })
         .collect();
@@ -210,6 +200,34 @@ mod tests {
         assert!(rows[0].no_children);
         assert_eq!(rows[0].total_sp, 13.0);
         assert_eq!(rows[0].progress, 0.0);
+    }
+
+    #[test]
+    fn gantt_shows_the_same_progress_as_the_epics_table() {
+        // Regression: a childless Done epic read 100% here and 0% on Epics.
+        let inc = increment();
+        let mut childless = epic("E-1", "Done, no children");
+        childless.status_category = Done;
+        let unestimated: Vec<Issue> = ["A-1", "A-2", "A-3"]
+            .iter()
+            .enumerate()
+            .map(|(n, k)| {
+                let mut i = issue(k, "E-2", 0.0, if n == 0 { New } else { Done });
+                i.sp = None;
+                i
+            })
+            .collect();
+        let epics = vec![childless, epic("E-2", "Unestimated bugs")];
+        let rows = gantt(&inc, &epics, &unestimated, date(2026, 2, 1));
+        for row in &rows {
+            let e = epics.iter().find(|e| e.key == row.epic_key).unwrap();
+            let children: Vec<Issue> = unestimated.iter().filter(|i| i.epic_key == e.key).cloned().collect();
+            assert_eq!(row.progress, epic_breakdown(e, &children).progress, "{}", row.epic_key);
+        }
+        let e1 = rows.iter().find(|r| r.epic_key == "E-1").unwrap();
+        assert_eq!(e1.progress, 1.0);
+        let e2 = rows.iter().find(|r| r.epic_key == "E-2").unwrap();
+        assert!((e2.progress - 2.0 / 3.0).abs() < 1e-9, "item count: 2 of 3 done");
     }
 
     #[test]

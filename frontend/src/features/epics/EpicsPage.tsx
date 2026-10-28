@@ -9,7 +9,7 @@ import type { EpicListRow } from "@/api/types";
 import { Badge } from "@/components/Badge";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FilterChips } from "@/components/FilterChips";
-import { ProgressBar } from "@/components/ProgressBar";
+import { BreakdownBar } from "@/components/ProgressBar";
 import { useUiStore } from "@/store/ui";
 
 export function EpicsPage() {
@@ -40,6 +40,7 @@ export function EpicsPage() {
           {r.atRisk && <Badge kind="risk" />}
           {r.epic.carriedFrom && <Badge kind="carried" title={`from ${r.epic.carriedFrom}`} />}
           {r.epic.removedFromPlan && <Badge kind="removed" />}
+          {r.statusNote && <Badge kind="mismatch" title={r.statusNote} />}
           {r.breakdown.unestimatedCount > 0 && (
             <Badge kind="unestimated" label={`${r.breakdown.unestimatedCount} unestimated`} />
           )}
@@ -49,15 +50,9 @@ export function EpicsPage() {
     { key: "owner", header: "Owner", width: "140px", render: (r) => r.epic.owner ?? "—" },
     {
       key: "progress",
-      header: "Progress (SP)",
-      width: "240px",
-      render: (r) => (
-        <ProgressBar
-          done={r.breakdown.doneSp}
-          inProgress={r.breakdown.inProgressSp}
-          total={r.breakdown.totalSp}
-        />
-      ),
+      header: "Progress",
+      width: "300px",
+      render: (r) => <BreakdownBar b={r.breakdown} />,
     },
     {
       key: "pace",

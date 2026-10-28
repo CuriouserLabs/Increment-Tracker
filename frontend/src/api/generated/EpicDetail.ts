@@ -4,4 +4,4 @@ import type { Issue } from "./Issue";
 import type { ProgressBreakdown } from "./ProgressBreakdown";
 import type { Sprint } from "./Sprint";
 
-export type EpicDetail = { epic: Epic, breakdown: ProgressBreakdown, expectedProgress: number, atRisk: boolean, issues: Array<Issue>, descoped: Array<Issue>, sprints: Array<Sprint>, };
+export type EpicDetail = { epic: Epic, breakdown: ProgressBreakdown, expectedProgress: number, atRisk: boolean, statusNote: string | null, issues: Array<Issue>, descoped: Array<Issue>, sprints: Array<Sprint>, };

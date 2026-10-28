@@ -5,7 +5,7 @@
 use chrono::{Duration, NaiveDate};
 
 use super::model::{Epic, Increment, Issue, Sprint, SprintState};
-use super::progress::{breakdown, expected_progress, planned_issues};
+use super::progress::{breakdown, expected_progress, increment_scope, planned_issues, ProgressBasis};
 use super::timeline::{gantt, sprint_completion};
 use super::view::{Insight, InsightSeverity};
 
@@ -65,26 +65,34 @@ pub fn generate(
             continue;
         }
         let remaining_sp = row.total_sp - row.done_sp;
-        // Only fire when the remaining work plausibly doesn't fit.
-        let fits = median_throughput
-            .map(|m| remaining_sp <= m * remaining_sprints as f64)
-            .unwrap_or(false);
+        let by_sp = row.basis == ProgressBasis::StoryPoints;
+        // Only fire when the remaining work plausibly doesn't fit. Without
+        // usable estimates there's no SP to compare against throughput.
+        let fits = by_sp
+            && median_throughput
+                .map(|m| remaining_sp <= m * remaining_sprints as f64)
+                .unwrap_or(false);
         if !fits {
             let expected = expected_progress(
                 row.start_date.unwrap_or(increment.start_date),
                 row.end_date.unwrap_or(increment.end_date),
                 today,
             );
+            let remaining = if by_sp {
+                format!("{remaining_sp:.0} SP remain")
+            } else {
+                format!("{} of {} items remain", row.total_count - row.done_count, row.total_count)
+            };
             out.push(Insight {
                 id: format!("epic-at-risk:{}", row.epic_key),
                 severity: InsightSeverity::Warning,
                 title: format!("Epic at risk: {}", row.name),
                 detail: format!(
-                    "{} is {:.0}% done but {:.0}% of its timeline has passed; {:.0} SP remain across {} remaining sprint(s).",
+                    "{} is {:.0}% done but {:.0}% of its timeline has passed; {} across {} remaining sprint(s).",
                     row.epic_key,
                     row.progress * 100.0,
                     expected * 100.0,
-                    remaining_sp,
+                    remaining,
                     remaining_sprints
                 ),
                 sp_impact: remaining_sp,
@@ -131,8 +139,9 @@ pub fn generate(
     }
 
     // --- Increment off track ------------------------------------------------
-    let b = breakdown(&planned);
-    if let Some(m) = median_throughput {
+    // Projected in SP, so only when SP is the increment's basis.
+    let b = breakdown(&increment_scope(increment, epics, issues));
+    if let Some(m) = median_throughput.filter(|_| b.basis == ProgressBasis::StoryPoints) {
         let projected = b.done_sp + m * remaining_sprints as f64;
         if b.total_sp > 0.0 && projected < PROJECTION_TARGET * b.total_sp {
             out.push(Insight {
@@ -181,7 +190,19 @@ pub fn generate(
     }
 
     // --- Data quality ---------------------------------------------------------
-    if b.total_sp > 0.0 && b.imputed_sp / b.total_sp > IMPUTED_RATIO_WARN {
+    if b.total_count > 0 && b.basis == ProgressBasis::ItemCount {
+        out.push(Insight {
+            id: "data-quality-unestimated".into(),
+            severity: InsightSeverity::Info,
+            title: "Too few estimates for story points".into(),
+            detail: format!(
+                "Only {:.0}% of items are estimated ({} without an estimate), so progress counts items instead of story points.",
+                b.estimate_coverage * 100.0,
+                b.unestimated_count
+            ),
+            sp_impact: 0.0,
+        });
+    } else if b.total_sp > 0.0 && b.imputed_sp / b.total_sp > IMPUTED_RATIO_WARN {
         out.push(Insight {
             id: "data-quality-unestimated".into(),
             severity: InsightSeverity::Info,
@@ -207,6 +228,23 @@ pub fn generate(
             detail: format!(
                 "Progress for {} falls back to the epic's own status.",
                 no_children.join(", ")
+            ),
+            sp_impact: 0.0,
+        });
+    }
+    let mismatched: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.status_note.is_some())
+        .map(|r| r.epic_key.as_str())
+        .collect();
+    if !mismatched.is_empty() {
+        out.push(Insight {
+            id: "data-quality-status-mismatch".into(),
+            severity: InsightSeverity::Info,
+            title: format!("{} epic(s) disagree with their child issues", mismatched.len()),
+            detail: format!(
+                "Jira's epic status doesn't match the children's for {} — close the epic or its leftover issues.",
+                mismatched.join(", ")
             ),
             sp_impact: 0.0,
         });
@@ -283,6 +321,24 @@ mod tests {
         assert_eq!(top.severity, InsightSeverity::Critical);
         assert!(top.id == "chronic-spill" || top.id == "increment-off-track");
         assert!(insights.iter().any(|i| i.id == "chronic-spill"));
+    }
+
+    #[test]
+    fn unestimated_epic_at_risk_is_reported_in_items() {
+        let inc = increment();
+        let epics = vec![epic("E-1", "Unestimated bugs")];
+        let issues: Vec<Issue> = (1..=4)
+            .map(|n| {
+                let mut i = issue(&format!("A-{n}"), "E-1", 0.0, if n == 1 { Done } else { New });
+                i.sp = None;
+                i
+            })
+            .collect();
+        // Most of the timeline gone, 1 of 4 items done.
+        let insights = generate(&inc, &epics, &issues, &[], date(2026, 3, 10));
+        let at_risk = insights.iter().find(|i| i.id == "epic-at-risk:E-1").expect("fires");
+        assert!(at_risk.detail.contains("3 of 4 items remain"), "{}", at_risk.detail);
+        assert!(insights.iter().any(|i| i.title == "Too few estimates for story points"));
     }
 
     #[test]

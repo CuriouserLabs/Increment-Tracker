@@ -10,8 +10,10 @@ use crate::AppState;
 use super::types::*;
 use super::{
     build_client, load_connection_config, load_json_setting, KEY_BLOCKED_STATUSES,
-    KEY_CONNECTION, KEY_EPIC_CHILDREN_CLAUSE, KEY_FIELD_MAPPING, KEY_PROJECTS, KEY_SPRINT_NAMING,
+    KEY_CONNECTION, KEY_DONE_DEFINITION, KEY_EPIC_CHILDREN_CLAUSE, KEY_FIELD_MAPPING, KEY_PROJECTS,
+    KEY_SPRINT_NAMING,
 };
+use crate::domain::model::DoneDefinition;
 use crate::domain::sprint_naming::SprintNaming;
 
 pub const DEFAULT_BLOCKED_STATUSES: &[&str] = &["Blocked", "On Hold"];
@@ -41,6 +43,7 @@ pub fn get_settings(state: State<'_, AppState>) -> AppResult<SettingsView> {
             .unwrap_or_else(|| DEFAULT_BLOCKED_STATUSES.iter().map(|s| s.to_string()).collect()),
         epic_children_clause: db::get_setting(&conn, KEY_EPIC_CHILDREN_CLAUSE)?,
         sprint_naming: load_json_setting(&conn, KEY_SPRINT_NAMING)?.unwrap_or_default(),
+        done_definition: load_json_setting(&conn, KEY_DONE_DEFINITION)?.unwrap_or_default(),
         increments,
         active_increment_id,
     })
@@ -56,6 +59,57 @@ pub fn save_blocked_statuses(state: State<'_, AppState>, statuses: Vec<String>) 
 pub fn save_sprint_naming(state: State<'_, AppState>, naming: SprintNaming) -> AppResult<()> {
     let conn = state.db.lock().unwrap();
     db::set_setting(&conn, KEY_SPRINT_NAMING, &serde_json::to_string(&naming)?)
+}
+
+/// Takes effect on the next sync (descoping and status categories are
+/// decided while mapping Jira data).
+#[tauri::command]
+pub fn save_done_definition(state: State<'_, AppState>, definition: DoneDefinition) -> AppResult<()> {
+    let conn = state.db.lock().unwrap();
+    db::set_setting(&conn, KEY_DONE_DEFINITION, &serde_json::to_string(&definition)?)
+}
+
+/// The instance's resolution names, for picking which ones mean "descoped".
+#[tauri::command]
+pub async fn list_jira_resolutions(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    let client = client_from_settings(&state)?;
+    let names = client.resolutions().await?.into_iter().map(|r| r.name);
+    Ok(sorted_unique(names))
+}
+
+/// Names of the instance's done-category statuses, for picking which ones
+/// aren't delivered yet.
+#[tauri::command]
+pub async fn list_done_statuses(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    let client = client_from_settings(&state)?;
+    let names = client
+        .statuses()
+        .await?
+        .into_iter()
+        .filter(|s| s.status_category.as_ref().is_some_and(|c| c.key == "done"))
+        .map(|s| s.name);
+    Ok(sorted_unique(names))
+}
+
+fn client_from_settings(state: &State<'_, AppState>) -> AppResult<crate::jira::client::JiraClient> {
+    let cfg = {
+        let conn = state.db.lock().unwrap();
+        load_connection_config(&conn)?
+    };
+    build_client(&cfg)
+}
+
+/// Sorted, de-duplicated case-insensitively (team-managed projects repeat
+/// status names).
+fn sorted_unique(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names {
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(&n)) {
+            out.push(n);
+        }
+    }
+    out.sort_by_key(|n| n.to_lowercase());
+    out
 }
 
 #[tauri::command]

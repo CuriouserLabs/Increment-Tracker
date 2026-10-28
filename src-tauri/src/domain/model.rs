@@ -102,6 +102,8 @@ pub struct Epic {
     pub start_date: Option<NaiveDate>,
     pub end_date: Option<NaiveDate>,
     pub status_category: StatusCategory,
+    /// When Jira resolved the epic; dates a childless epic's completion.
+    pub resolved_at: Option<DateTime<Utc>>,
     /// Name of a previous increment this epic was planned for, if any.
     pub carried_from: Option<String>,
     /// Epic no longer matches the increment JQL but is kept visible.
@@ -157,8 +159,61 @@ pub struct StatusEvent {
     pub to: StatusCategory,
 }
 
-/// Resolutions that mean "descoped", not "delivered".
-pub const DESCOPED_RESOLUTIONS: &[&str] = &["won't do", "wont do", "duplicate", "cannot reproduce"];
+/// Default resolutions that mean "closed without delivering". Covers Jira's
+/// stock resolutions on Cloud and Data Center plus common custom ones.
+pub const DEFAULT_DESCOPED_RESOLUTIONS: &[&str] = &[
+    "Won't Do",
+    "Won't Fix",
+    "Duplicate",
+    "Cannot Reproduce",
+    "Incomplete",
+    "Rejected",
+    "Cancelled",
+    "Canceled",
+    "Declined",
+    "Obsolete",
+    "Not a Bug",
+];
+
+/// What counts as delivered. Jira's "done" status category is the base
+/// signal; these refine it per team.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DoneDefinition {
+    /// Resolutions meaning "closed without delivering": the issue leaves
+    /// both sides of the progress math.
+    pub descoped_resolutions: Vec<String>,
+    /// Done-category statuses that aren't delivered yet (e.g. "Ready for
+    /// Release"); counted as in progress.
+    pub not_done_statuses: Vec<String>,
+}
+
+impl Default for DoneDefinition {
+    fn default() -> Self {
+        Self {
+            descoped_resolutions: DEFAULT_DESCOPED_RESOLUTIONS.iter().map(|s| s.to_string()).collect(),
+            not_done_statuses: vec![],
+        }
+    }
+}
+
+impl DoneDefinition {
+    pub fn is_descoping(&self, resolution: &str) -> bool {
+        let r = normalize_name(resolution);
+        self.descoped_resolutions.iter().any(|d| normalize_name(d) == r)
+    }
+}
+
+/// Case- and apostrophe-insensitive form of a Jira name, so "Won't Do",
+/// "Won’t do" and "Wont Do" compare equal.
+pub fn normalize_name(name: &str) -> String {
+    name.trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| *c != '\'' && *c != '\u{2019}')
+        .collect()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -166,6 +221,8 @@ pub const DESCOPED_RESOLUTIONS: &[&str] = &["won't do", "wont do", "duplicate", 
 pub struct Issue {
     pub key: String,
     pub epic_key: String,
+    /// Jira issue type name (Story, Bug, Task, …).
+    pub issue_type: String,
     pub summary: String,
     /// Raw estimate from Jira; `None` = unestimated.
     pub sp: Option<f64>,
@@ -219,11 +276,6 @@ impl Issue {
     }
 }
 
-pub fn is_descoping_resolution(resolution: &str) -> bool {
-    let r = resolution.to_lowercase();
-    DESCOPED_RESOLUTIONS.iter().any(|d| r == *d)
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -252,6 +304,7 @@ pub mod test_support {
         Issue {
             key: key.into(),
             epic_key: epic.into(),
+            issue_type: "Story".into(),
             summary: format!("Issue {key}"),
             sp: Some(sp),
             effective_sp: sp,
@@ -297,6 +350,7 @@ pub mod test_support {
             start_date: None,
             end_date: None,
             status_category: StatusCategory::InProgress,
+            resolved_at: None,
             carried_from: None,
             removed_from_plan: false,
         }

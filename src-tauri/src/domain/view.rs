@@ -6,13 +6,17 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::model::{Epic, Increment, Issue, Sprint, SprintState};
-use super::progress::ProgressBreakdown;
+use super::progress::{ProgressBasis, ProgressBreakdown};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct Kpis {
+    /// Share of the increment's scope done, on `basis`.
     pub progress: f64,
+    pub basis: ProgressBasis,
+    pub done_count: u32,
+    pub total_count: u32,
     pub done_sp: f64,
     pub total_sp: f64,
     pub in_progress_sp: f64,
@@ -38,16 +42,24 @@ pub struct GanttRow {
     pub owner: Option<String>,
     pub start_date: Option<NaiveDate>,
     pub end_date: Option<NaiveDate>,
+    /// Share done on `basis`.
     pub progress: f64,
+    /// Share in flight on `basis`.
+    pub in_progress: f64,
+    pub basis: ProgressBasis,
     pub done_sp: f64,
     pub in_progress_sp: f64,
     pub total_sp: f64,
+    pub done_count: u32,
+    pub total_count: u32,
     pub at_risk: bool,
     pub carried_over: bool,
     pub removed_from_plan: bool,
     pub spill_sp: f64,
     pub unestimated_count: u32,
     pub no_children: bool,
+    /// Set when the epic's Jira status disagrees with its children.
+    pub status_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -126,6 +138,7 @@ pub struct EpicListRow {
     pub at_risk: bool,
     pub spill_count: u32,
     pub sprint_span: Option<String>,
+    pub status_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -136,6 +149,7 @@ pub struct EpicDetail {
     pub breakdown: ProgressBreakdown,
     pub expected_progress: f64,
     pub at_risk: bool,
+    pub status_note: Option<String>,
     pub issues: Vec<Issue>,
     pub descoped: Vec<Issue>,
     pub sprints: Vec<Sprint>,

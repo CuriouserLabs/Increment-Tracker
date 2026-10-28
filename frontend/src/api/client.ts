@@ -5,6 +5,7 @@ import type {
   ConnectionTestResult,
   ConnectionView,
   DashboardData,
+  DoneDefinition,
   EpicDetail,
   EpicListRow,
   FieldMapping,
@@ -42,6 +43,10 @@ export const api = {
     invoke<void>("save_epic_children_clause", { clause }),
   saveSprintNaming: (naming: SprintNaming) =>
     invoke<void>("save_sprint_naming", { naming }),
+  saveDoneDefinition: (definition: DoneDefinition) =>
+    invoke<void>("save_done_definition", { definition }),
+  listJiraResolutions: () => invoke<string[]>("list_jira_resolutions"),
+  listDoneStatuses: () => invoke<string[]>("list_done_statuses"),
   listIncrements: () => invoke<Increment[]>("list_increments"),
   saveIncrement: (input: IncrementInput) => invoke<Increment>("save_increment", { input }),
   deleteIncrement: (id: number) => invoke<void>("delete_increment", { id }),

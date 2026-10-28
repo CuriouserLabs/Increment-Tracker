@@ -46,6 +46,11 @@ pub struct FieldDto {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct ResolutionDto {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusCategoryDto {
     pub key: String,

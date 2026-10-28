@@ -29,6 +29,9 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     if version < 2 {
         conn.execute_batch(MIGRATE_V2)?;
     }
+    if version < 3 {
+        conn.execute_batch(MIGRATE_V3)?;
+    }
     Ok(())
 }
 
@@ -185,6 +188,16 @@ const MIGRATE_V2: &str = r#"
             COMMIT;
 "#;
 
+/// v3: issue type (estimate imputation is per type) and epic resolution
+/// date (dates a childless epic's completion). Filled by the next sync.
+const MIGRATE_V3: &str = r#"
+            BEGIN;
+            ALTER TABLE issues ADD COLUMN issue_type TEXT NOT NULL DEFAULT '';
+            ALTER TABLE epics ADD COLUMN resolved_at TEXT;
+            PRAGMA user_version = 3;
+            COMMIT;
+"#;
+
 pub fn get_setting(conn: &Connection, key: &str) -> AppResult<Option<String>> {
     let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
     let mut rows = stmt.query([key])?;
@@ -236,7 +249,7 @@ mod tests {
         assert_eq!(count("epics"), 0, "cache rebuilt on next sync");
         assert_eq!(count("sync_state"), 0, "increment shows as not yet synced");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
 
         // The same epic can now be cached for two increments.
         conn.execute_batch(

@@ -8,6 +8,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{params, Connection};
 
 use crate::domain::model::*;
+use crate::domain::progress::{breakdown, increment_scope};
 use crate::error::{AppError, AppResult};
 
 // ---------------------------------------------------------------------------
@@ -125,10 +126,11 @@ pub fn save_sync_result(
     )?;
     for e in epics {
         tx.execute(
-            "INSERT INTO epics(key, increment_id, name, owner, sp, start_date, end_date, status_category, carried_from, removed_from_plan)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,0)
+            "INSERT INTO epics(key, increment_id, name, owner, sp, start_date, end_date, status_category, carried_from,
+                resolved_at, removed_from_plan)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0)
              ON CONFLICT(increment_id, key) DO UPDATE SET name=?3, owner=?4, sp=?5,
-               start_date=?6, end_date=?7, status_category=?8, carried_from=?9, removed_from_plan=0",
+               start_date=?6, end_date=?7, status_category=?8, carried_from=?9, resolved_at=?10, removed_from_plan=0",
             params![
                 e.key,
                 increment_id,
@@ -139,6 +141,7 @@ pub fn save_sync_result(
                 e.end_date.map(|d| d.to_string()),
                 e.status_category.as_str(),
                 e.carried_from,
+                e.resolved_at.map(|d| d.to_rfc3339()),
             ],
         )?;
     }
@@ -158,8 +161,8 @@ pub fn save_sync_result(
         tx.execute(
             "INSERT INTO issues(key, epic_key, summary, sp, effective_sp, sp_imputed, status, status_category,
                 resolution, descoped, blocked, assignee, created, done_at, reopened, current_sprint_id, spill_count,
-                increment_id)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                increment_id, issue_type)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
             params![
                 i.key,
                 i.epic_key,
@@ -179,6 +182,7 @@ pub fn save_sync_result(
                 i.current_sprint_id,
                 i.spill_count,
                 increment_id,
+                i.issue_type,
             ],
         )?;
         for l in &i.sprints {
@@ -219,9 +223,10 @@ pub fn save_sync_result(
         )?;
     }
 
-    // Snapshot for the burn-up scope line + sync timestamp. Only epics still
-    // in the plan count toward the increment's scope.
-    let b = crate::domain::progress::breakdown(&crate::domain::progress::planned_issues(epics, issues));
+    // Snapshot for the burn-up scope line + sync timestamp, measured on the
+    // same scope as the dashboard (`epics` are the ones still in the plan).
+    let increment = get_increment(&tx, increment_id)?;
+    let b = breakdown(&increment_scope(&increment, epics, issues));
     let now = Utc::now().to_rfc3339();
     tx.execute(
         "INSERT INTO snapshots(increment_id, taken_at, done_sp, scope_sp, in_progress_sp) VALUES (?1,?2,?3,?4,?5)",
@@ -254,7 +259,8 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
     let increment = get_increment(conn, increment_id)?;
 
     let mut stmt = conn.prepare(
-        "SELECT key, name, owner, sp, start_date, end_date, status_category, carried_from, removed_from_plan
+        "SELECT key, name, owner, sp, start_date, end_date, status_category, carried_from, removed_from_plan,
+                resolved_at
          FROM epics WHERE increment_id = ?1",
     )?;
     let epics: Vec<Epic> = stmt
@@ -267,6 +273,7 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
                 start_date: row.get::<_, Option<String>>(4)?.map(parse_date_col),
                 end_date: row.get::<_, Option<String>>(5)?.map(parse_date_col),
                 status_category: StatusCategory::parse(&row.get::<_, String>(6)?),
+                resolved_at: row.get::<_, Option<String>>(9)?.map(parse_dt_col),
                 carried_from: row.get(7)?,
                 removed_from_plan: row.get::<_, i64>(8)? != 0,
             })
@@ -276,7 +283,7 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
     let mut stmt = conn.prepare(
         "SELECT key, epic_key, summary, sp, effective_sp, sp_imputed, status, status_category,
                 resolution, descoped, blocked, assignee, created, done_at, reopened,
-                current_sprint_id, spill_count
+                current_sprint_id, spill_count, issue_type
          FROM issues WHERE increment_id = ?1",
     )?;
     let mut issues: Vec<Issue> = stmt
@@ -284,6 +291,7 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
             Ok(Issue {
                 key: row.get(0)?,
                 epic_key: row.get(1)?,
+                issue_type: row.get(17)?,
                 summary: row.get(2)?,
                 sp: row.get(3)?,
                 effective_sp: row.get(4)?,
@@ -566,6 +574,32 @@ mod tests {
         let b = load_bundle(&conn, inc.id).unwrap();
         assert_eq!(b.issues.len(), 1);
         assert_eq!(b.issues[0].status_events.len(), 1);
+    }
+
+    #[test]
+    fn snapshot_measures_only_work_left_at_increment_start() {
+        let mut conn = open_in_memory().unwrap();
+        let inc = upsert_increment(&conn, None, "Increment 25", "x", date(2026, 1, 5), date(2026, 3, 27)).unwrap();
+        let mut carried = epic("E-1", "Carried over");
+        carried.resolved_at = None;
+        let mut childless = epic("E-2", "No breakdown");
+        childless.sp = Some(8.0);
+        childless.status_category = Done;
+        childless.resolved_at = Some(dt(2026, 2, 2));
+        let mut earlier = issue("A-1", "E-1", 5.0, Done);
+        earlier.done_at = Some(dt(2025, 12, 1));
+        let mut bug = issue("A-2", "E-1", 3.0, InProgress);
+        bug.issue_type = "Bug".into();
+
+        save_sync_result(&mut conn, inc.id, &[carried, childless], &[earlier, bug], &[]).unwrap();
+        let b = load_bundle(&conn, inc.id).unwrap();
+        let snap = b.snapshots.last().unwrap();
+        assert_eq!(snap.scope_sp, 11.0, "A-2's 3 SP + the childless epic's 8; A-1 shipped last increment");
+        assert_eq!(snap.done_sp, 8.0);
+        let bug = b.issues.iter().find(|i| i.key == "A-2").unwrap();
+        assert_eq!(bug.issue_type, "Bug");
+        let e2 = b.epics.iter().find(|e| e.key == "E-2").unwrap();
+        assert_eq!(e2.resolved_at, Some(dt(2026, 2, 2)));
     }
 
     #[test]

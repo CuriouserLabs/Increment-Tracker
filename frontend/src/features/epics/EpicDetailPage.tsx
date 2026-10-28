@@ -8,7 +8,7 @@ import { useEpicDetail, useSettings } from "@/api/queries";
 import type { Issue } from "@/api/types";
 import { Badge } from "@/components/Badge";
 import { IssueTable } from "@/components/IssueTable";
-import { ProgressBar } from "@/components/ProgressBar";
+import { BreakdownBar, breakdownExplanation } from "@/components/ProgressBar";
 import { fmtDateLong, fmtPct, fmtSp } from "@/lib/format";
 import { openInJira } from "@/lib/jira";
 import { useUiStore } from "@/store/ui";
@@ -80,6 +80,7 @@ export function EpicDetailPage() {
                 <Badge kind="carried" title={`carried from ${data.epic.carriedFrom}`} />
               )}
               {data.epic.removedFromPlan && <Badge kind="removed" />}
+              {data.statusNote && <Badge kind="mismatch" title={data.statusNote} />}
             </div>
           </div>
           <button className="btn secondary" onClick={() => open(data.epic.key)}>
@@ -87,16 +88,20 @@ export function EpicDetailPage() {
           </button>
         </div>
         <div className="mt">
-          <ProgressBar
-            done={data.breakdown.doneSp}
-            inProgress={data.breakdown.inProgressSp}
-            total={data.breakdown.totalSp}
-          />
+          <BreakdownBar b={data.breakdown} />
           <div className="faint" style={{ marginTop: 6 }}>
             expected {fmtPct(data.expectedProgress)} by today ·{" "}
             {fmtSp(data.breakdown.blockedSp)} SP blocked ·{" "}
             {data.breakdown.unestimatedCount} unestimated issue(s)
           </div>
+          <div className="faint" style={{ marginTop: 2 }}>
+            {breakdownExplanation(data.breakdown)}
+          </div>
+          {data.statusNote && (
+            <div className="faint" style={{ marginTop: 2, color: "var(--warn)" }}>
+              {data.statusNote}
+            </div>
+          )}
         </div>
       </div>
 

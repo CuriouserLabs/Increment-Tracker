@@ -279,6 +279,9 @@ history and the changelog.
 
 *Fixes: A2, A3, A4, A6, A8, B5, spillover at close, status-by-name.*
 
+**Status: done** (`c130c90`). The child query keeps the `"Epic Link"` name rather than
+`cf[<id>]`. Not yet checked against a live Jira sync.
+
 - Schema migration v2. Epics keyed by `(increment_id, key)`. Issues keyed by
   `(increment_id, key)`, or a shared issue table plus an `increment_issues` membership
   table. Add `complete_date` to `sprints`.
@@ -296,6 +299,10 @@ numbers match Jira's Sprint Report.
 ### Step 2: one progress engine and a configurable "done"
 
 *Fixes: B1–B4, B6, B7.*
+
+**Status: done.** The estimate-coverage threshold is a constant (70%); making it
+configurable is left for Step 5. A childless epic closed as "Won't Do" still counts as
+done, because the epic's own resolution isn't fetched.
 
 - A single `epic_progress()` used by the Gantt, Epics, epic detail, KPI and insights.
   The childless fallback is applied consistently and its SP is included in increment

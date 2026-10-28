@@ -3,7 +3,11 @@ import type { IssueSprint } from "./IssueSprint";
 import type { StatusCategory } from "./StatusCategory";
 import type { StatusEvent } from "./StatusEvent";
 
-export type Issue = { key: string, epicKey: string, summary: string, 
+export type Issue = { key: string, epicKey: string, 
+/**
+ * Jira issue type name (Story, Bug, Task, …).
+ */
+issueType: string, summary: string, 
 /**
  * Raw estimate from Jira; `None` = unestimated.
  */

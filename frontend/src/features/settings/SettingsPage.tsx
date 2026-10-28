@@ -5,6 +5,7 @@ import { api } from "@/api/client";
 import { useSettings } from "@/api/queries";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { ConnectionSection } from "./ConnectionSection";
+import { DoneDefinitionSection } from "./DoneDefinitionSection";
 import { FieldMappingSection } from "./FieldMappingSection";
 import { IncrementsSection } from "./IncrementsSection";
 import { ProjectsSection } from "./ProjectsSection";
@@ -58,6 +59,7 @@ export function SettingsPage() {
           <ProjectsSection settings={settings} />
           <IncrementsSection settings={settings} />
           <FieldMappingSection settings={settings} />
+          <DoneDefinitionSection settings={settings} />
 
           <div className="card section">
             <h3>Advanced</h3>

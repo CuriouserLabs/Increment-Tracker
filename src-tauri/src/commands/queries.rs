@@ -6,7 +6,9 @@ use chrono::Utc;
 use tauri::State;
 
 use crate::domain::model::{Epic, Increment, Issue, Sprint};
-use crate::domain::progress::{breakdown, expected_progress, planned_issues};
+use crate::domain::progress::{
+    breakdown, epic_breakdown, epic_status_note, expected_progress, increment_scope, planned_issues,
+};
 use crate::domain::sprint_naming::{self, SprintNaming};
 use crate::domain::view::*;
 use crate::domain::{insights, spillover, timeline};
@@ -56,10 +58,13 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
     let inc = &bundle.increment;
     // Drop old sprints that spilled issues dragged in from prior increments.
     let sprints = increment_sprints(inc, bundle.sprints, &naming);
-    // Increment-level numbers leave out epics that were removed from the plan.
+    // Progress is measured on the increment's scope: planned epics' work
+    // that was still open when the increment started. Spillover counts
+    // cover every open issue of the planned epics.
+    let scope = increment_scope(inc, &bundle.epics, &bundle.issues);
     let planned = planned_issues(&bundle.epics, &bundle.issues);
 
-    let b = breakdown(&planned);
+    let b = breakdown(&scope);
     let expected = expected_progress(inc.start_date, inc.end_date, today);
 
     // Scope change since the first sync of this increment.
@@ -78,6 +83,9 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
 
     let kpis = Kpis {
         progress: b.progress,
+        basis: b.basis,
+        done_count: b.done_count,
+        total_count: b.total_count,
         done_sp: b.done_sp,
         total_sp: b.total_sp,
         in_progress_sp: b.in_progress_sp,
@@ -100,7 +108,7 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
     Ok(DashboardData {
         kpis,
         gantt: timeline::gantt(inc, &bundle.epics, &bundle.issues, today),
-        burnup: timeline::burnup(inc, &sprints, &planned, &bundle.snapshots, now),
+        burnup: timeline::burnup(inc, &sprints, &scope, &bundle.snapshots, now),
         sprint_completion: timeline::sprint_completion(&sprints, &bundle.issues),
         insights: insights::generate(inc, &bundle.epics, &bundle.issues, &sprints, today),
         sprints: sorted_sprints(sprints),
@@ -143,10 +151,11 @@ pub fn get_epic_detail(
 
     let mut children = epic_issues(&bundle.issues, &epic_key);
     children.sort_by(|a, b| a.key.cmp(&b.key));
+    let b = epic_breakdown(&epic, &children);
+    let status_note = epic_status_note(&epic, &children);
     let (descoped, issues): (Vec<Issue>, Vec<Issue>) =
         children.into_iter().partition(|i| i.descoped);
 
-    let b = breakdown(&issues);
     let today = Utc::now().date_naive();
     let start = epic.start_date.unwrap_or(bundle.increment.start_date);
     let end = epic.end_date.unwrap_or(bundle.increment.end_date);
@@ -165,6 +174,7 @@ pub fn get_epic_detail(
 
     Ok(EpicDetail {
         at_risk: b.progress < 1.0 && (expected - b.progress) > timeline::AT_RISK_LAG,
+        status_note,
         expected_progress: expected,
         breakdown: b,
         epic,
@@ -248,7 +258,7 @@ fn epic_row(
     today: chrono::NaiveDate,
 ) -> EpicListRow {
     let children = epic_issues(issues, &e.key);
-    let b = breakdown(&children);
+    let b = epic_breakdown(e, &children);
     let start = e.start_date.unwrap_or(inc.start_date);
     let end = e.end_date.unwrap_or(inc.end_date);
     let expected = expected_progress(start, end, today);
@@ -276,6 +286,7 @@ fn epic_row(
 
     EpicListRow {
         epic: e.clone(),
+        status_note: epic_status_note(e, &children),
         at_risk: b.progress < 1.0 && (expected - b.progress) > timeline::AT_RISK_LAG,
         pace: b.progress - expected,
         expected_progress: expected,

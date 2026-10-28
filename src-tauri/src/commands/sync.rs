@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use tauri::{AppHandle, Emitter, State};
 
-use crate::domain::model::{Sprint, SprintState};
+use crate::domain::model::{DoneDefinition, Sprint, SprintState};
 use crate::domain::{mapper, progress};
 use crate::error::{AppError, AppResult};
 use crate::jira::dto::IssueDto;
@@ -43,18 +43,27 @@ pub async fn sync_increment(
     let mut warnings: Vec<String> = Vec::new();
 
     // -- Load configuration (scoped so the DB lock never crosses an await) --
-    let (cfg, mapping, blocked, children_clause, increment, cached_epic_keys) = {
+    let (cfg, mapping, blocked, done, children_clause, increment, earlier_increments, cached_epic_keys) = {
         let conn = state.db.lock().unwrap();
         let cfg = load_connection_config(&conn)?;
         let mapping: Option<FieldMapping> =
             load_json_setting(&conn, super::KEY_FIELD_MAPPING)?;
         let blocked: Vec<String> = load_json_setting(&conn, super::KEY_BLOCKED_STATUSES)?
             .unwrap_or_else(|| DEFAULT_BLOCKED_STATUSES.iter().map(|s| s.to_string()).collect());
+        let done: DoneDefinition =
+            load_json_setting(&conn, super::KEY_DONE_DEFINITION)?.unwrap_or_default();
         let clause = crate::store::db::get_setting(&conn, super::KEY_EPIC_CHILDREN_CLAUSE)?
             .filter(|c| !c.trim().is_empty());
         let increment = cache::get_increment(&conn, increment_id)?;
+        // Configured increments that started before this one: a fix version
+        // naming one of them marks an epic as carried over.
+        let earlier: Vec<String> = cache::list_increments(&conn)?
+            .into_iter()
+            .filter(|i| i.start_date < increment.start_date)
+            .map(|i| i.name)
+            .collect();
         let cached_epic_keys = cache::epic_keys(&conn, increment_id)?;
-        (cfg, mapping, blocked, clause, increment, cached_epic_keys)
+        (cfg, mapping, blocked, done, clause, increment, earlier, cached_epic_keys)
     };
     let client = build_client(&cfg)?;
 
@@ -80,13 +89,15 @@ pub async fn sync_increment(
     };
 
     emit_progress(&app, "statuses", "Loading workflow statuses…".into());
-    let statuses = mapper::build_status_categories(&client.statuses().await?);
+    let statuses = mapper::build_status_categories(&client.statuses().await?, &done.not_done_statuses);
 
     // -- Epics ---------------------------------------------------------------
     emit_progress(&app, "epics", "Fetching epics…".into());
     let (epic_jql, _) = ensure_epic_jql(&increment.jql);
-    let mut epic_fields: Vec<&str> = vec!["summary", "assignee", "status", "fixVersions", "duedate"];
-    for f in [&mapping.story_points, &mapping.epic_start, &mapping.epic_end] {
+    let mut epic_fields: Vec<&str> =
+        vec!["summary", "assignee", "status", "fixVersions", "duedate", "resolutiondate"];
+    epic_fields.extend(mapping.story_point_fields().map(String::as_str));
+    for f in [&mapping.epic_start, &mapping.epic_end] {
         if let Some(id) = f {
             epic_fields.push(id);
         }
@@ -98,7 +109,7 @@ pub async fn sync_increment(
     let epics: Vec<_> = epic_outcome
         .issues
         .iter()
-        .map(|dto| mapper::map_epic(dto, &mapping, &increment.name))
+        .map(|dto| mapper::map_epic(dto, &mapping, &increment.name, &earlier_increments, &statuses))
         .collect();
 
     // Epics that left the JQL since the last sync stay visible, badged
@@ -114,8 +125,9 @@ pub async fn sync_increment(
 
     // -- Child issues (one query for all epics, chunked) ---------------------
     let mut issue_fields: Vec<&str> =
-        vec!["summary", "status", "resolution", "assignee", "created", "parent"];
-    for f in [&mapping.story_points, &mapping.sprint, &mapping.epic_link] {
+        vec!["summary", "issuetype", "status", "resolution", "assignee", "created", "parent"];
+    issue_fields.extend(mapping.story_point_fields().map(String::as_str));
+    for f in [&mapping.sprint, &mapping.epic_link] {
         if let Some(id) = f {
             issue_fields.push(id);
         }
@@ -191,7 +203,7 @@ pub async fn sync_increment(
     for dto in &child_dtos {
         match resolve_epic_key(dto, &mapping, &wanted) {
             Some(epic_key) => {
-                mapped_issues.push(mapper::map_issue(dto, &epic_key, &mapping, &statuses, &blocked))
+                mapped_issues.push(mapper::map_issue(dto, &epic_key, &mapping, &statuses, &blocked, &done))
             }
             None => dropped.push(dto.key.clone()),
         }
@@ -326,6 +338,7 @@ mod tests {
     fn mapping(epic_link: Option<&str>) -> FieldMapping {
         FieldMapping {
             story_points: Some("customfield_10016".into()),
+            story_points_fallbacks: vec![],
             epic_link: epic_link.map(String::from),
             sprint: Some("customfield_10020".into()),
             epic_start: None,

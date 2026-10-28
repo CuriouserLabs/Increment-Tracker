@@ -165,6 +165,7 @@ button { font: inherit; }
 .badge.carried { background: var(--warn-soft); color: var(--warn); }
 .badge.removed { background: var(--bg-hover); color: var(--text-faint); text-decoration: line-through; }
 .badge.nochildren { background: var(--bg-hover); color: var(--text-dim); }
+.badge.mismatch { background: var(--warn-soft); color: var(--warn); }
 .badge.done { background: var(--good-soft); color: var(--good); }
 
 .chip {

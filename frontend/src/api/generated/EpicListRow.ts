@@ -6,4 +6,4 @@ export type EpicListRow = { epic: Epic, breakdown: ProgressBreakdown, expectedPr
 /**
  * progress − expected (negative = behind).
  */
-pace: number, atRisk: boolean, spillCount: number, sprintSpan: string | null, };
+pace: number, atRisk: boolean, spillCount: number, sprintSpan: string | null, statusNote: string | null, };

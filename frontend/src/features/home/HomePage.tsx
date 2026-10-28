@@ -73,7 +73,11 @@ export function HomePage() {
         <KpiCard
           label="Progress"
           value={fmtPct(kpis.progress)}
-          sub={`${fmtSp(kpis.doneSp)}/${fmtSp(kpis.totalSp)} SP · ${fmtSp(kpis.inProgressSp)} in flight`}
+          sub={
+            kpis.basis === "item_count"
+              ? `${kpis.doneCount}/${kpis.totalCount} items · too few estimates for SP`
+              : `${fmtSp(kpis.doneSp)}/${fmtSp(kpis.totalSp)} SP · ${fmtSp(kpis.inProgressSp)} in flight`
+          }
           onClick={() => navigate("/epics")}
         />
         <KpiCard

@@ -8,7 +8,7 @@
 //!    `IssueSprint` facts (committed / added mid-sprint / done at close)
 //!    and the spill count.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use regex::Regex;
@@ -40,37 +40,58 @@ pub struct MappedIssue {
     pub sprint_added_at: HashMap<i64, DateTime<Utc>>,
 }
 
-/// Status → category lookup for replaying the changelog. Changelog items
-/// carry the status id (`from`/`to`) as well as its name; the id is
-/// authoritative because names get renamed and, in team-managed projects,
-/// the same name can exist with different categories.
+/// Status → category lookup for current statuses and changelog replay.
+/// Changelog items carry the status id (`from`/`to`) as well as its name;
+/// the id is authoritative because names get renamed and, in team-managed
+/// projects, the same name can exist with different categories. Statuses
+/// the team doesn't count as delivered are demoted from Done to in progress.
 #[derive(Debug, Clone, Default)]
 pub struct StatusCategories {
     by_id: HashMap<String, StatusCategory>,
     by_name: HashMap<String, StatusCategory>,
+    not_done: HashSet<String>,
 }
 
 impl StatusCategories {
-    pub fn lookup(&self, id: Option<&str>, name: Option<&str>) -> StatusCategory {
-        id.and_then(|id| self.by_id.get(id))
-            .or_else(|| name.and_then(|n| self.by_name.get(&n.to_lowercase())))
+    /// Category of a status, `fallback` when Jira didn't list it.
+    pub fn categorize(&self, id: Option<&str>, name: Option<&str>, fallback: StatusCategory) -> StatusCategory {
+        let cat = id
+            .and_then(|id| self.by_id.get(id))
+            .or_else(|| name.and_then(|n| self.by_name.get(&normalize_name(n))))
             .copied()
-            .unwrap_or(StatusCategory::InProgress)
+            .unwrap_or(fallback);
+        let not_delivered = name.is_some_and(|n| self.not_done.contains(&normalize_name(n)));
+        if cat == StatusCategory::Done && not_delivered {
+            StatusCategory::InProgress
+        } else {
+            cat
+        }
+    }
+
+    pub fn lookup(&self, id: Option<&str>, name: Option<&str>) -> StatusCategory {
+        self.categorize(id, name, StatusCategory::InProgress)
     }
 }
 
-pub fn build_status_categories(statuses: &[StatusDto]) -> StatusCategories {
-    let mut out = StatusCategories::default();
+/// `not_done` names done-category statuses that don't count as delivered.
+pub fn build_status_categories(statuses: &[StatusDto], not_done: &[String]) -> StatusCategories {
+    let mut out = StatusCategories {
+        not_done: not_done.iter().map(|n| normalize_name(n)).collect(),
+        ..Default::default()
+    };
     for s in statuses {
-        let cat = s
+        let mut cat = s
             .status_category
             .as_ref()
             .map(|c| StatusCategory::from_jira_key(&c.key))
             .unwrap_or(StatusCategory::InProgress);
+        if cat == StatusCategory::Done && out.not_done.contains(&normalize_name(&s.name)) {
+            cat = StatusCategory::InProgress;
+        }
         if let Some(id) = &s.id {
             out.by_id.insert(id.clone(), cat);
         }
-        out.by_name.entry(s.name.to_lowercase()).or_insert(cat);
+        out.by_name.entry(normalize_name(&s.name)).or_insert(cat);
     }
     out
 }
@@ -89,6 +110,24 @@ fn get_str(fields: &serde_json::Value, path: &[&str]) -> Option<String> {
 
 fn get_f64(fields: &serde_json::Value, field: &str) -> Option<f64> {
     fields.get(field).and_then(|v| v.as_f64())
+}
+
+/// The first story-point field that carries a number.
+fn story_points(fields: &serde_json::Value, mapping: &FieldMapping) -> Option<f64> {
+    mapping.story_point_fields().find_map(|id| get_f64(fields, id))
+}
+
+/// An issue's status category under the team's done definition, falling
+/// back to the category Jira embedded in the field.
+fn status_category(fields: &serde_json::Value, statuses: &StatusCategories) -> StatusCategory {
+    let embedded = get_str(fields, &["status", "statusCategory", "key"])
+        .map(|k| StatusCategory::from_jira_key(&k))
+        .unwrap_or(StatusCategory::New);
+    statuses.categorize(
+        get_str(fields, &["status", "id"]).as_deref(),
+        get_str(fields, &["status", "name"]).as_deref(),
+        embedded,
+    )
 }
 
 pub fn parse_jira_datetime(s: &str) -> Option<DateTime<Utc>> {
@@ -255,22 +294,21 @@ fn parse_changelog(changelog: Option<&ChangelogDto>, statuses: &StatusCategories
 // Epic mapping
 // ---------------------------------------------------------------------------
 
-pub fn map_epic(dto: &IssueDto, mapping: &FieldMapping, increment_name: &str) -> Epic {
+/// `earlier_increments` are the names of configured increments that started
+/// before this one.
+pub fn map_epic(
+    dto: &IssueDto,
+    mapping: &FieldMapping,
+    increment_name: &str,
+    earlier_increments: &[String],
+    statuses: &StatusCategories,
+) -> Epic {
     let f = &dto.fields;
-    let status_category = get_str(f, &["status", "statusCategory", "key"])
-        .map(|k| StatusCategory::from_jira_key(&k))
-        .unwrap_or(StatusCategory::New);
-
-    let carried_from = f
+    let versions: Vec<&str> = f
         .get("fixVersions")
         .and_then(|v| v.as_array())
-        .and_then(|versions| {
-            versions
-                .iter()
-                .filter_map(|v| v.get("name").and_then(|n| n.as_str()))
-                .find(|n| !n.eq_ignore_ascii_case(increment_name))
-                .map(String::from)
-        });
+        .map(|vs| vs.iter().filter_map(|v| v.get("name").and_then(|n| n.as_str())).collect())
+        .unwrap_or_default();
 
     let date_field = |id: &Option<String>| -> Option<NaiveDate> {
         id.as_ref()
@@ -283,13 +321,47 @@ pub fn map_epic(dto: &IssueDto, mapping: &FieldMapping, increment_name: &str) ->
         key: dto.key.clone(),
         name: get_str(f, &["summary"]).unwrap_or_else(|| dto.key.clone()),
         owner: get_str(f, &["assignee", "displayName"]),
-        sp: mapping.story_points.as_ref().and_then(|id| get_f64(f, id)),
+        sp: story_points(f, mapping),
         start_date: date_field(&mapping.epic_start),
         end_date: date_field(&mapping.epic_end),
-        status_category,
-        carried_from,
+        status_category: status_category(f, statuses),
+        resolved_at: get_str(f, &["resolutiondate"])
+            .as_deref()
+            .and_then(parse_jira_datetime),
+        carried_from: carried_from(&versions, increment_name, earlier_increments),
         removed_from_plan: false,
     }
+}
+
+/// The increment an epic was carried over from: among its fix versions,
+/// the earliest that is either a configured earlier increment or named
+/// like this one with a lower number ("Increment 24" before "Increment
+/// 25"). Release versions and later increments don't count.
+fn carried_from(versions: &[&str], current: &str, earlier: &[String]) -> Option<String> {
+    let current_numbered = numbered_name(current);
+    let mut found: Vec<(Option<i64>, &str)> = versions
+        .iter()
+        .filter(|v| !v.eq_ignore_ascii_case(current))
+        .filter_map(|v| {
+            let numbered = numbered_name(v);
+            let configured = earlier.iter().any(|e| e.eq_ignore_ascii_case(v));
+            let lower_in_series = match (&numbered, &current_numbered) {
+                (Some((prefix, n)), Some((cur_prefix, cur_n))) => {
+                    prefix.eq_ignore_ascii_case(cur_prefix) && n < cur_n
+                }
+                _ => false,
+            };
+            (configured || lower_in_series).then(|| (numbered.map(|(_, n)| n), *v))
+        })
+        .collect();
+    found.sort_by_key(|(n, _)| (n.is_none(), *n));
+    found.first().map(|(_, v)| v.to_string())
+}
+
+/// "Increment 25" → ("Increment", 25).
+fn numbered_name(name: &str) -> Option<(String, i64)> {
+    let caps = Regex::new(r"^(.*?)\s*(\d+)\s*$").ok()?.captures(name)?;
+    Some((caps[1].trim().to_string(), caps[2].parse().ok()?))
 }
 
 // ---------------------------------------------------------------------------
@@ -302,16 +374,15 @@ pub fn map_issue(
     mapping: &FieldMapping,
     statuses: &StatusCategories,
     blocked_statuses: &[String],
+    done: &DoneDefinition,
 ) -> MappedIssue {
     let f = &dto.fields;
     let status = get_str(f, &["status", "name"]).unwrap_or_else(|| "Unknown".into());
-    let status_category = get_str(f, &["status", "statusCategory", "key"])
-        .map(|k| StatusCategory::from_jira_key(&k))
-        .unwrap_or(StatusCategory::New);
+    let status_category = status_category(f, statuses);
     let resolution = get_str(f, &["resolution", "name"]);
     let descoped = resolution
         .as_deref()
-        .map(is_descoping_resolution)
+        .map(|r| done.is_descoping(r))
         .unwrap_or(false);
     let blocked = blocked_statuses
         .iter()
@@ -335,11 +406,12 @@ pub fn map_issue(
         .any(|e| e.from == StatusCategory::Done && e.to != StatusCategory::Done);
 
     let sprint_refs = parse_sprint_field(mapping.sprint.as_ref().and_then(|id| f.get(id)));
-    let sp = mapping.story_points.as_ref().and_then(|id| get_f64(f, id));
+    let sp = story_points(f, mapping);
 
     let issue = Issue {
         key: dto.key.clone(),
         epic_key: epic_key.to_string(),
+        issue_type: get_str(f, &["issuetype", "name"]).unwrap_or_default(),
         summary: get_str(f, &["summary"]).unwrap_or_default(),
         sp,
         effective_sp: sp.unwrap_or(0.0),
@@ -467,6 +539,7 @@ mod tests {
     fn mapping() -> FieldMapping {
         FieldMapping {
             story_points: Some("customfield_10016".into()),
+            story_points_fallbacks: vec![],
             epic_link: Some("customfield_10014".into()),
             sprint: Some("customfield_10020".into()),
             epic_start: None,
@@ -481,7 +554,7 @@ mod tests {
             { "id": "10001", "name": "Done", "statusCategory": { "key": "done" } }
         ]))
         .unwrap();
-        build_status_categories(&dtos)
+        build_status_categories(&dtos, &[])
     }
 
     fn issue_dto(fields: serde_json::Value, changelog: Option<serde_json::Value>) -> IssueDto {
@@ -530,7 +603,7 @@ mod tests {
                   "items": [{ "field": "status", "fromString": "Done", "toString": "In Progress" }] }
             ]})),
         );
-        let m = map_issue(&dto, "EPIC-1", &mapping(), &statuses(), &["Blocked".into()]);
+        let m = map_issue(&dto, "EPIC-1", &mapping(), &statuses(), &["Blocked".into()], &DoneDefinition::default());
         assert_eq!(m.issue.sp, Some(5.0));
         assert!(m.issue.reopened);
         assert_eq!(m.issue.done_at, None); // not currently done
@@ -557,7 +630,7 @@ mod tests {
             }),
             None,
         );
-        let m = map_issue(&dto, "EPIC-1", &mapping(), &statuses(), &[]);
+        let m = map_issue(&dto, "EPIC-1", &mapping(), &statuses(), &[], &DoneDefinition::default());
         let sprints: HashMap<i64, Sprint> = [
             (1, sprint(1, "S1", SprintState::Closed, dt(2026, 1, 5), dt(2026, 1, 19))),
             (2, sprint(2, "S2", SprintState::Active, dt(2026, 1, 20), dt(2026, 2, 2))),
@@ -590,7 +663,7 @@ mod tests {
                   "items": [{ "field": "Sprint", "from": "", "to": "1" }] }
             ]})),
         );
-        let m = map_issue(&dto, "EPIC-1", &mapping(), &statuses(), &[]);
+        let m = map_issue(&dto, "EPIC-1", &mapping(), &statuses(), &[], &DoneDefinition::default());
         let sprints: HashMap<i64, Sprint> =
             [(1, sprint(1, "S1", SprintState::Closed, dt(2026, 1, 5), dt(2026, 1, 19)))]
                 .into_iter()
@@ -617,7 +690,7 @@ mod tests {
                               "to": "10001", "toString": "Shipped" }] }
             ]})),
         );
-        let m = map_issue(&dto, "EPIC-1", &mapping(), &statuses(), &[]);
+        let m = map_issue(&dto, "EPIC-1", &mapping(), &statuses(), &[], &DoneDefinition::default());
         assert_eq!(m.issue.status_events[0].to, StatusCategory::Done);
         assert!(m.issue.done_at.is_some());
     }
@@ -640,8 +713,8 @@ mod tests {
             "status": { "name": "Done", "statusCategory": { "key": "done" } },
             "created": "2026-01-01T10:00:00.000+0000"
         });
-        let a = map_issue(&issue_dto(fields.clone(), Some(json!({ "histories": histories }))), "E", &mapping(), &statuses(), &[]);
-        let b = map_issue(&issue_dto(fields, Some(json!({ "histories": newest_first }))), "E", &mapping(), &statuses(), &[]);
+        let a = map_issue(&issue_dto(fields.clone(), Some(json!({ "histories": histories }))), "E", &mapping(), &statuses(), &[], &DoneDefinition::default());
+        let b = map_issue(&issue_dto(fields, Some(json!({ "histories": newest_first }))), "E", &mapping(), &statuses(), &[], &DoneDefinition::default());
         assert_eq!(a.sprint_added_at, b.sprint_added_at);
         assert_eq!(a.sprint_added_at[&1], dt(2026, 1, 3) - Duration::hours(2));
         assert_eq!(a.issue.done_at, b.issue.done_at);
@@ -730,14 +803,111 @@ mod tests {
             }),
             None,
         );
-        let epic = map_epic(&dto, &mapping(), "Increment 25");
+        let epic = map_epic(&dto, &mapping(), "Increment 25", &[], &statuses());
         assert_eq!(epic.owner.as_deref(), Some("Kasun"));
         assert_eq!(epic.sp, Some(40.0));
         assert_eq!(epic.end_date, Some(date(2026, 3, 15)));
         assert_eq!(epic.carried_from.as_deref(), Some("Increment 24"));
 
-        assert!(is_descoping_resolution("Won't Do"));
-        assert!(is_descoping_resolution("Duplicate"));
-        assert!(!is_descoping_resolution("Fixed"));
+        let done = DoneDefinition::default();
+        assert!(done.is_descoping("Won't Do"));
+        assert!(done.is_descoping("Duplicate"));
+        assert!(!done.is_descoping("Fixed"));
+    }
+
+    #[test]
+    fn carried_from_is_only_an_earlier_increment() {
+        let earlier = vec!["Q4 Planning".to_string()];
+        let from = |versions: &[&str]| carried_from(versions, "Increment 25", &earlier);
+        // Release versions and later increments aren't "carried from".
+        assert_eq!(from(&["v2.3.1", "Increment 25"]), None);
+        assert_eq!(from(&["Increment 25", "Increment 26"]), None);
+        // Same series, lower number; the earliest one is the origin.
+        assert_eq!(from(&["Increment 24", "Increment 23", "Increment 25"]).as_deref(), Some("Increment 23"));
+        // A configured earlier increment, whatever its name.
+        assert_eq!(from(&["Q4 Planning", "Increment 25"]).as_deref(), Some("Q4 Planning"));
+    }
+
+    #[test]
+    fn default_done_definition_descopes_wont_fix_and_friends() {
+        // Regression: these used to count as delivered.
+        let done = DoneDefinition::default();
+        for r in ["Won't Fix", "Won’t fix", "Rejected", "Cancelled", "Declined", "Obsolete", "Incomplete"] {
+            assert!(done.is_descoping(r), "{r}");
+        }
+        let custom = DoneDefinition { descoped_resolutions: vec!["Parked".into()], not_done_statuses: vec![] };
+        assert!(custom.is_descoping("parked"));
+        assert!(!custom.is_descoping("Won't Fix"));
+
+        let dto = issue_dto(
+            json!({
+                "summary": "Not doing it",
+                "status": { "name": "Done", "statusCategory": { "key": "done" } },
+                "resolution": { "name": "Won't Fix" },
+                "created": "2026-01-02T10:00:00.000+0000"
+            }),
+            None,
+        );
+        assert!(map_issue(&dto, "E-1", &mapping(), &statuses(), &[], &done).issue.descoped);
+    }
+
+    #[test]
+    fn not_done_statuses_count_as_in_progress_now_and_in_history() {
+        let dtos: Vec<StatusDto> = serde_json::from_value(json!([
+            { "id": "3", "name": "In Progress", "statusCategory": { "key": "indeterminate" } },
+            { "id": "20", "name": "Ready for Release", "statusCategory": { "key": "done" } },
+            { "id": "10001", "name": "Done", "statusCategory": { "key": "done" } }
+        ]))
+        .unwrap();
+        let statuses = build_status_categories(&dtos, &["ready for release".to_string()]);
+        let dto = issue_dto(
+            json!({
+                "summary": "Awaiting release",
+                "status": { "id": "20", "name": "Ready for Release", "statusCategory": { "key": "done" } },
+                "created": "2026-01-02T10:00:00.000+0000"
+            }),
+            Some(json!({ "histories": [
+                { "created": "2026-01-10T10:00:00.000+0000",
+                  "items": [{ "field": "status", "from": "3", "to": "20" }] }
+            ]})),
+        );
+        let m = map_issue(&dto, "E-1", &mapping(), &statuses, &[], &DoneDefinition::default());
+        assert_eq!(m.issue.status_category, StatusCategory::InProgress);
+        assert_eq!(m.issue.done_at, None);
+        assert_eq!(m.issue.status_events[0].to, StatusCategory::InProgress);
+    }
+
+    #[test]
+    fn reads_fallback_story_points_type_and_resolution_date() {
+        let mut m = mapping();
+        m.story_points = Some("customfield_10026".into());
+        m.story_points_fallbacks = vec!["customfield_10016".into()];
+        // Team-managed project: only the fallback field is filled.
+        let dto = issue_dto(
+            json!({
+                "summary": "Story",
+                "issuetype": { "name": "Story" },
+                "status": { "name": "To Do", "statusCategory": { "key": "new" } },
+                "created": "2026-01-02T10:00:00.000+0000",
+                "customfield_10026": null,
+                "customfield_10016": 5.0
+            }),
+            None,
+        );
+        let mapped = map_issue(&dto, "E-1", &m, &statuses(), &[], &DoneDefinition::default());
+        assert_eq!(mapped.issue.sp, Some(5.0));
+        assert_eq!(mapped.issue.issue_type, "Story");
+
+        let epic_dto = issue_dto(
+            json!({
+                "summary": "Shipped epic",
+                "status": { "id": "10001", "name": "Done", "statusCategory": { "key": "done" } },
+                "resolutiondate": "2026-02-03T10:00:00.000+0000"
+            }),
+            None,
+        );
+        let epic = map_epic(&epic_dto, &m, "Increment 25", &[], &statuses());
+        assert_eq!(epic.status_category, StatusCategory::Done);
+        assert_eq!(epic.resolved_at, Some(dt(2026, 2, 3) - Duration::hours(2)));
     }
 }

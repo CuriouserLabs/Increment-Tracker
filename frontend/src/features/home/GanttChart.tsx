@@ -75,7 +75,9 @@ export function GanttChart({ increment, rows, sprints }: Props) {
                 key={row.epicKey}
                 className="gantt-row"
                 onClick={() => navigate(`/epics/${row.epicKey}`)}
-                title={`${row.epicKey} — ${fmtPct(row.progress)} done`}
+                title={`${row.epicKey} — ${fmtPct(row.progress)} done${
+                  row.basis === "item_count" ? ` (${row.doneCount}/${row.totalCount} items)` : ""
+                }`}
               >
                 <div className="gantt-label-col epic-label">
                   <span className="epic-name">{row.name}</span>
@@ -86,6 +88,7 @@ export function GanttChart({ increment, rows, sprints }: Props) {
                     {row.carriedOver && <Badge kind="carried" />}
                     {row.removedFromPlan && <Badge kind="removed" />}
                     {row.noChildren && <Badge kind="nochildren" />}
+                    {row.statusNote && <Badge kind="mismatch" title={row.statusNote} />}
                   </span>
                 </div>
                 <div className="gantt-track">
@@ -98,7 +101,7 @@ export function GanttChart({ increment, rows, sprints }: Props) {
                       className="fill-inprogress"
                       style={{
                         left: `${row.progress * 100}%`,
-                        width: `${row.totalSp > 0 ? (row.inProgressSp / row.totalSp) * 100 : 0}%`,
+                        width: `${row.inProgress * 100}%`,
                       }}
                     />
                     <span className="pct">{fmtPct(row.progress)}</span>

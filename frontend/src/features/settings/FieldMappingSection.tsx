@@ -10,13 +10,16 @@ import type { FieldMapping, SettingsView } from "@/api/types";
 
 const EMPTY: FieldMapping = {
   storyPoints: null,
+  storyPointsFallbacks: [],
   epicLink: null,
   sprint: null,
   epicStart: null,
   epicEnd: null,
 };
 
-const FIELDS: { key: keyof FieldMapping; label: string; hint: string }[] = [
+type SingleField = Exclude<keyof FieldMapping, "storyPointsFallbacks">;
+
+const FIELDS: { key: SingleField; label: string; hint: string }[] = [
   { key: "storyPoints", label: "Story Points", hint: "customfield_10016" },
   { key: "sprint", label: "Sprint", hint: "customfield_10020" },
   { key: "epicLink", label: "Epic Link", hint: "customfield_10014 (empty on Cloud = use parent)" },
@@ -74,6 +77,17 @@ export function FieldMappingSection({ settings }: { settings: SettingsView }) {
             onChange={(v) => setMapping({ ...mapping, [f.key]: v || null })}
           />
         ))}
+        <FieldRow
+          label="More Story Points fields"
+          hint="customfield_10026, … (read when the first is empty)"
+          value={mapping.storyPointsFallbacks.join(", ")}
+          onChange={(v) =>
+            setMapping({
+              ...mapping,
+              storyPointsFallbacks: v.split(",").map((s) => s.trim()).filter(Boolean),
+            })
+          }
+        />
       </div>
       <div className="row mt">
         <button className="btn secondary" onClick={discover} disabled={busy}>

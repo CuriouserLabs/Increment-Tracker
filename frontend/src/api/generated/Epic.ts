@@ -7,6 +7,10 @@ export type Epic = { key: string, name: string, owner: string | null,
  */
 sp: number | null, startDate: string | null, endDate: string | null, statusCategory: StatusCategory, 
 /**
+ * When Jira resolved the epic; dates a childless epic's completion.
+ */
+resolvedAt: string | null, 
+/**
  * Name of a previous increment this epic was planned for, if any.
  */
 carriedFrom: string | null, 
