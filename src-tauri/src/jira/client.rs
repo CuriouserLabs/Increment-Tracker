@@ -126,6 +126,40 @@ impl JiraClient {
         self.get_json(&format!("/rest/agile/1.0/sprint/{sprint_id}"))
             .await
     }
+
+    /// An issue's complete history, for when the copy embedded in search
+    /// results was truncated. Cloud pages `/issue/{key}/changelog`; Data
+    /// Center lacks that endpoint but returns everything on
+    /// `expand=changelog`.
+    pub async fn issue_changelog(&self, key: &str) -> AppResult<Vec<HistoryDto>> {
+        let mut histories: Vec<HistoryDto> = Vec::new();
+        loop {
+            let path = format!(
+                "/rest/api/2/issue/{key}/changelog?startAt={}&maxResults=100",
+                histories.len()
+            );
+            let page: ChangelogPageDto = match self.get_json(&path).await {
+                Ok(page) => page,
+                Err(e) if e.is_endpoint_missing() && histories.is_empty() => {
+                    let issue: IssueDto = self
+                        .get_json(&format!("/rest/api/2/issue/{key}?fields=created&expand=changelog"))
+                        .await?;
+                    return Ok(issue.changelog.map(|c| c.histories).unwrap_or_default());
+                }
+                Err(e) => return Err(e),
+            };
+            let fetched = page.values.len();
+            histories.extend(page.values);
+            let reached_total = page
+                .total
+                .map(|t| histories.len() as i64 >= t)
+                .unwrap_or(false);
+            if fetched == 0 || page.is_last == Some(true) || reached_total {
+                break;
+            }
+        }
+        Ok(histories)
+    }
 }
 
 fn truncate(s: &str, max: usize) -> String {

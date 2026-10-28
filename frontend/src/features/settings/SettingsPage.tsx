@@ -72,7 +72,7 @@ export function SettingsPage() {
               <label>Epic children JQL</label>
               <input
                 className="input"
-                placeholder={'default: "Epic Link" in ({keys}) or parent in ({keys})'}
+                placeholder={'default: ("Epic Link" in ({keys}) OR parent in ({keys}))'}
                 value={clauseValue}
                 onChange={(e) => setClause(e.target.value)}
               />

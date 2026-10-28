@@ -5,7 +5,7 @@
 use chrono::{Duration, NaiveDate};
 
 use super::model::{Epic, Increment, Issue, Sprint, SprintState};
-use super::progress::{breakdown, expected_progress};
+use super::progress::{breakdown, expected_progress, planned_issues};
 use super::timeline::{gantt, sprint_completion};
 use super::view::{Insight, InsightSeverity};
 
@@ -24,7 +24,9 @@ pub fn generate(
 ) -> Vec<Insight> {
     let mut out: Vec<Insight> = Vec::new();
     let rows = gantt(increment, epics, issues, today);
+    // Sprint throughput counts all sprint work; increment totals only the plan.
     let completion = sprint_completion(sprints, issues);
+    let planned = planned_issues(epics, issues);
     let closed: Vec<_> = completion
         .iter()
         .filter(|c| c.state == SprintState::Closed)
@@ -107,7 +109,7 @@ pub fn generate(
             });
         }
     }
-    let chronic: Vec<&Issue> = issues
+    let chronic: Vec<&Issue> = planned
         .iter()
         .filter(|i| i.in_scope() && !i.is_done() && i.spill_count >= 2)
         .collect();
@@ -129,7 +131,7 @@ pub fn generate(
     }
 
     // --- Increment off track ------------------------------------------------
-    let b = breakdown(issues);
+    let b = breakdown(&planned);
     if let Some(m) = median_throughput {
         let projected = b.done_sp + m * remaining_sprints as f64;
         if b.total_sp > 0.0 && projected < PROJECTION_TARGET * b.total_sp {

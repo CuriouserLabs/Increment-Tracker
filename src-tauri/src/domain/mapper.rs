@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use regex::Regex;
 
-use crate::jira::dto::{ChangelogDto, IssueDto, StatusDto};
+use crate::jira::dto::{ChangelogDto, HistoryDto, IssueDto, StatusDto};
 use crate::jira::fields::FieldMapping;
 
 use super::model::*;
@@ -29,6 +29,7 @@ pub struct SprintRef {
     pub state: Option<SprintState>,
     pub start_date: Option<DateTime<Utc>>,
     pub end_date: Option<DateTime<Utc>>,
+    pub complete_date: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug)]
@@ -39,20 +40,39 @@ pub struct MappedIssue {
     pub sprint_added_at: HashMap<i64, DateTime<Utc>>,
 }
 
-pub type StatusCategories = HashMap<String, StatusCategory>;
+/// Status → category lookup for replaying the changelog. Changelog items
+/// carry the status id (`from`/`to`) as well as its name; the id is
+/// authoritative because names get renamed and, in team-managed projects,
+/// the same name can exist with different categories.
+#[derive(Debug, Clone, Default)]
+pub struct StatusCategories {
+    by_id: HashMap<String, StatusCategory>,
+    by_name: HashMap<String, StatusCategory>,
+}
+
+impl StatusCategories {
+    pub fn lookup(&self, id: Option<&str>, name: Option<&str>) -> StatusCategory {
+        id.and_then(|id| self.by_id.get(id))
+            .or_else(|| name.and_then(|n| self.by_name.get(&n.to_lowercase())))
+            .copied()
+            .unwrap_or(StatusCategory::InProgress)
+    }
+}
 
 pub fn build_status_categories(statuses: &[StatusDto]) -> StatusCategories {
-    statuses
-        .iter()
-        .map(|s| {
-            let cat = s
-                .status_category
-                .as_ref()
-                .map(|c| StatusCategory::from_jira_key(&c.key))
-                .unwrap_or(StatusCategory::InProgress);
-            (s.name.to_lowercase(), cat)
-        })
-        .collect()
+    let mut out = StatusCategories::default();
+    for s in statuses {
+        let cat = s
+            .status_category
+            .as_ref()
+            .map(|c| StatusCategory::from_jira_key(&c.key))
+            .unwrap_or(StatusCategory::InProgress);
+        if let Some(id) = &s.id {
+            out.by_id.insert(id.clone(), cat);
+        }
+        out.by_name.entry(s.name.to_lowercase()).or_insert(cat);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -130,6 +150,10 @@ fn parse_sprint_object(v: &serde_json::Value) -> Option<SprintRef> {
             .get("endDate")
             .and_then(|d| d.as_str())
             .and_then(parse_jira_datetime),
+        complete_date: v
+            .get("completeDate")
+            .and_then(|d| d.as_str())
+            .and_then(parse_jira_datetime),
     })
 }
 
@@ -157,6 +181,9 @@ fn parse_sprint_blob(s: &str) -> Option<SprintRef> {
         end_date: capture(r"endDate=([^,\]]+)", s)
             .as_deref()
             .and_then(parse_jira_datetime),
+        complete_date: capture(r"completeDate=([^,\]]+)", s)
+            .as_deref()
+            .and_then(parse_jira_datetime),
     })
 }
 
@@ -180,22 +207,22 @@ fn parse_changelog(changelog: Option<&ChangelogDto>, statuses: &StatusCategories
         };
     };
 
-    for history in &log.histories {
-        let Some(at) = parse_jira_datetime(&history.created) else {
-            continue;
-        };
+    // Replay oldest first: embedded and paged changelogs don't agree on order.
+    let mut histories: Vec<(DateTime<Utc>, &HistoryDto)> = log
+        .histories
+        .iter()
+        .filter_map(|h| parse_jira_datetime(&h.created).map(|at| (at, h)))
+        .collect();
+    histories.sort_by_key(|(at, _)| *at);
+
+    for (at, history) in histories {
         for item in &history.items {
             match item.field.to_lowercase().as_str() {
                 "status" => {
-                    let cat = |name: &Option<String>| {
-                        name.as_ref()
-                            .and_then(|n| statuses.get(&n.to_lowercase()).copied())
-                            .unwrap_or(StatusCategory::InProgress)
-                    };
                     status_events.push(StatusEvent {
                         at,
-                        from: cat(&item.from_string),
-                        to: cat(&item.to_string),
+                        from: statuses.lookup(item.from.as_deref(), item.from_string.as_deref()),
+                        to: statuses.lookup(item.to.as_deref(), item.to_string.as_deref()),
                     });
                 }
                 "sprint" => {
@@ -349,19 +376,32 @@ pub fn attach_sprints(mapped: MappedIssue, sprints: &HashMap<i64, Sprint>) -> Is
     let grace = Duration::hours(COMMITMENT_GRACE_HOURS);
 
     let mut links: Vec<IssueSprint> = Vec::new();
-    let mut refs = mapped.sprint_refs;
-    refs.sort_by_key(|r| {
+    let state_of = |r: &SprintRef| {
         sprints
             .get(&r.id)
-            .and_then(|s| s.start_date)
-            .or(r.start_date)
+            .map(|s| s.state)
+            .or(r.state)
+            .unwrap_or(SprintState::Future)
+    };
+    let start_of = |r: &SprintRef| sprints.get(&r.id).and_then(|s| s.start_date).or(r.start_date);
+    // Chronological; unstarted (future) sprints last, then by id.
+    let mut refs = mapped.sprint_refs;
+    refs.sort_by_key(|r| {
+        let start = start_of(r);
+        (start.is_none(), start, r.id)
     });
 
     for r in &refs {
         let meta = sprints.get(&r.id);
-        let state = meta.map(|s| s.state).or(r.state).unwrap_or(SprintState::Future);
-        let start = meta.and_then(|s| s.start_date).or(r.start_date);
-        let end = meta.and_then(|s| s.end_date).or(r.end_date);
+        let state = state_of(r);
+        let start = start_of(r);
+        // Judge "done at close" when the sprint was actually closed, as
+        // Jira's Sprint Report does; the planned end is only a fallback.
+        let closed_at = meta
+            .and_then(|s| s.complete_date)
+            .or(r.complete_date)
+            .or_else(|| meta.and_then(|s| s.end_date))
+            .or(r.end_date);
 
         // When the changelog has no record of this sprint being added, the
         // association predates our visibility — treat it as planned-in.
@@ -374,8 +414,8 @@ pub fn attach_sprints(mapped: MappedIssue, sprints: &HashMap<i64, Sprint>) -> Is
             Some(s) => added_at <= s + grace,
             None => true,
         };
-        let done_at_close = match (state, end) {
-            (SprintState::Closed, Some(end)) => Some(issue.category_at(end) == StatusCategory::Done),
+        let done_at_close = match (state, closed_at) {
+            (SprintState::Closed, Some(at)) => Some(issue.category_at(at) == StatusCategory::Done),
             (SprintState::Closed, None) => Some(issue.status_category == StatusCategory::Done),
             _ => None,
         };
@@ -393,17 +433,14 @@ pub fn attach_sprints(mapped: MappedIssue, sprints: &HashMap<i64, Sprint>) -> Is
         .count() as u32
         * (!issue.descoped) as u32;
 
-    issue.current_sprint_id = refs
-        .iter()
-        .find(|r| {
-            sprints
-                .get(&r.id)
-                .map(|s| s.state == SprintState::Active)
-                .or(r.state.map(|st| st == SprintState::Active))
-                .unwrap_or(false)
-        })
-        .map(|r| r.id)
-        .or_else(|| refs.last().map(|r| r.id));
+    // Where the issue sits now: its active sprint, else the next future one
+    // it is planned into, else the latest closed one.
+    let in_state = |st: SprintState| refs.iter().filter(move |r| state_of(r) == st);
+    issue.current_sprint_id = in_state(SprintState::Active)
+        .next()
+        .or_else(|| in_state(SprintState::Future).next())
+        .or_else(|| in_state(SprintState::Closed).last())
+        .map(|r| r.id);
 
     issue.sprints = links;
     issue
@@ -416,6 +453,7 @@ pub fn sprint_from_ref(r: &SprintRef) -> Sprint {
         state: r.state.unwrap_or(SprintState::Future),
         start_date: r.start_date,
         end_date: r.end_date,
+        complete_date: r.complete_date,
         board_id: None,
     }
 }
@@ -437,13 +475,13 @@ mod tests {
     }
 
     fn statuses() -> StatusCategories {
-        [
-            ("to do".to_string(), StatusCategory::New),
-            ("in progress".to_string(), StatusCategory::InProgress),
-            ("done".to_string(), StatusCategory::Done),
-        ]
-        .into_iter()
-        .collect()
+        let dtos: Vec<StatusDto> = serde_json::from_value(json!([
+            { "id": "1", "name": "To Do", "statusCategory": { "key": "new" } },
+            { "id": "3", "name": "In Progress", "statusCategory": { "key": "indeterminate" } },
+            { "id": "10001", "name": "Done", "statusCategory": { "key": "done" } }
+        ]))
+        .unwrap();
+        build_status_categories(&dtos)
     }
 
     fn issue_dto(fields: serde_json::Value, changelog: Option<serde_json::Value>) -> IssueDto {
@@ -561,6 +599,122 @@ mod tests {
         let s1 = &issue.sprints[0];
         assert!(!s1.was_committed);
         assert!(s1.added_mid_sprint);
+    }
+
+    #[test]
+    fn status_history_resolves_by_id_when_the_name_changed() {
+        // "Shipped" was renamed to "Done" since; the id still resolves.
+        let dto = issue_dto(
+            json!({
+                "summary": "Renamed status",
+                "status": { "name": "Done", "statusCategory": { "key": "done" } },
+                "created": "2026-01-02T10:00:00.000+0000",
+                "customfield_10016": 3.0
+            }),
+            Some(json!({ "histories": [
+                { "created": "2026-01-10T10:00:00.000+0000",
+                  "items": [{ "field": "status", "from": "3", "fromString": "In Progress",
+                              "to": "10001", "toString": "Shipped" }] }
+            ]})),
+        );
+        let m = map_issue(&dto, "EPIC-1", &mapping(), &statuses(), &[]);
+        assert_eq!(m.issue.status_events[0].to, StatusCategory::Done);
+        assert!(m.issue.done_at.is_some());
+    }
+
+    #[test]
+    fn changelog_order_does_not_matter() {
+        let histories = json!([
+            { "created": "2026-01-03T10:00:00.000+0000",
+              "items": [{ "field": "Sprint", "from": "", "to": "1" }] },
+            { "created": "2026-01-08T10:00:00.000+0000",
+              "items": [{ "field": "status", "from": "1", "to": "3" }] },
+            { "created": "2026-01-12T10:00:00.000+0000",
+              "items": [{ "field": "Sprint", "from": "1", "to": "1, 2" },
+                        { "field": "status", "from": "3", "to": "10001" }] }
+        ]);
+        let mut newest_first = histories.as_array().unwrap().clone();
+        newest_first.reverse();
+        let fields = json!({
+            "summary": "x",
+            "status": { "name": "Done", "statusCategory": { "key": "done" } },
+            "created": "2026-01-01T10:00:00.000+0000"
+        });
+        let a = map_issue(&issue_dto(fields.clone(), Some(json!({ "histories": histories }))), "E", &mapping(), &statuses(), &[]);
+        let b = map_issue(&issue_dto(fields, Some(json!({ "histories": newest_first }))), "E", &mapping(), &statuses(), &[]);
+        assert_eq!(a.sprint_added_at, b.sprint_added_at);
+        assert_eq!(a.sprint_added_at[&1], dt(2026, 1, 3) - Duration::hours(2));
+        assert_eq!(a.issue.done_at, b.issue.done_at);
+        let cats = |m: &MappedIssue| m.issue.status_events.iter().map(|e| e.to).collect::<Vec<_>>();
+        assert_eq!(cats(&a), vec![StatusCategory::InProgress, StatusCategory::Done]);
+        assert_eq!(cats(&a), cats(&b));
+    }
+
+    #[test]
+    fn truncated_changelog_is_detected() {
+        let full: ChangelogDto = serde_json::from_value(json!({ "histories": [], "total": 0 })).unwrap();
+        let cut: ChangelogDto = serde_json::from_value(json!({
+            "histories": [{ "created": "2026-01-03T10:00:00.000+0000", "items": [] }],
+            "maxResults": 1, "total": 140
+        }))
+        .unwrap();
+        assert!(!full.is_truncated());
+        assert!(cut.is_truncated());
+    }
+
+    #[test]
+    fn dc_sprint_blob_carries_complete_date() {
+        let dc = json!([
+            "com.atlassian.greenhopper.service.sprint.Sprint@a1[id=42,rapidViewId=4,state=CLOSED,name=Sprint 3,startDate=2026-01-05T09:00:00.000+05:30,endDate=2026-01-16T17:00:00.000+05:30,completeDate=2026-01-19T11:00:00.000+05:30,sequence=42]"
+        ]);
+        let r = &parse_sprint_field(Some(&dc))[0];
+        assert!(r.complete_date.unwrap() > r.end_date.unwrap());
+    }
+
+    fn sprint_ref(id: i64) -> SprintRef {
+        SprintRef { id, name: None, state: None, start_date: None, end_date: None, complete_date: None }
+    }
+
+    #[test]
+    fn done_at_close_is_judged_when_the_sprint_was_actually_closed() {
+        // Planned end Fri Jan 16; closed after Monday's review on Jan 19.
+        // The issue was finished on the Monday morning.
+        let mut i = issue("A-1", "E-1", 5.0, StatusCategory::Done);
+        i.status_events = vec![StatusEvent {
+            at: dt(2026, 1, 19) - Duration::hours(3),
+            from: StatusCategory::InProgress,
+            to: StatusCategory::Done,
+        }];
+        let mapped = MappedIssue { issue: i, sprint_refs: vec![sprint_ref(1)], sprint_added_at: HashMap::new() };
+        let mut s1 = sprint(1, "S1", SprintState::Closed, dt(2026, 1, 5), dt(2026, 1, 16));
+        s1.complete_date = Some(dt(2026, 1, 19));
+        let issue = attach_sprints(mapped, &[(1, s1)].into_iter().collect());
+        assert_eq!(issue.sprints[0].done_at_close, Some(true));
+        assert_eq!(issue.spill_count, 0);
+    }
+
+    #[test]
+    fn current_sprint_is_the_planned_future_sprint_not_an_old_closed_one() {
+        let i = issue("A-1", "E-1", 3.0, StatusCategory::New);
+        let mapped = MappedIssue {
+            issue: i,
+            sprint_refs: vec![sprint_ref(1), sprint_ref(3)],
+            sprint_added_at: HashMap::new(),
+        };
+        let mut future = sprint(3, "Pegasus 25:3", SprintState::Future, dt(2026, 2, 2), dt(2026, 2, 13));
+        future.start_date = None;
+        future.end_date = None;
+        let sprints: HashMap<i64, Sprint> = [
+            (1, sprint(1, "Pegasus 24:6", SprintState::Closed, dt(2025, 12, 1), dt(2025, 12, 12))),
+            (3, future),
+        ]
+        .into_iter()
+        .collect();
+        let issue = attach_sprints(mapped, &sprints);
+        assert_eq!(issue.current_sprint_id, Some(3));
+        // Links stay chronological, the unstarted sprint last.
+        let order: Vec<i64> = issue.sprints.iter().map(|l| l.sprint_id).collect();
+        assert_eq!(order, vec![1, 3]);
     }
 
     #[test]

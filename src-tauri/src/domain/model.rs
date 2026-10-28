@@ -117,9 +117,21 @@ pub struct Sprint {
     pub name: String,
     pub state: SprintState,
     pub start_date: Option<DateTime<Utc>>,
+    /// Planned end.
     pub end_date: Option<DateTime<Utc>>,
+    /// When the sprint was actually closed (often after the planned end).
+    pub complete_date: Option<DateTime<Utc>>,
     #[ts(type = "number | null")]
     pub board_id: Option<i64>,
+}
+
+impl Sprint {
+    /// The instant "done at sprint close" is judged at: the actual close,
+    /// falling back to the planned end — the same moment Jira's Sprint Report
+    /// uses to split completed from not-completed work.
+    pub fn closed_at(&self) -> Option<DateTime<Utc>> {
+        self.complete_date.or(self.end_date)
+    }
 }
 
 /// One issue's relationship with one sprint — the spillover backbone.
@@ -271,6 +283,7 @@ pub mod test_support {
             state,
             start_date: Some(start),
             end_date: Some(end),
+            complete_date: None,
             board_id: None,
         }
     }

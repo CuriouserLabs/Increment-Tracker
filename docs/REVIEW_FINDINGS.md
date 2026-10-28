@@ -277,7 +277,7 @@ history and the changelog.
 
 ### Step 1: data integrity and sync completeness (backend)
 
-*Fixes: A2, A3, A4, A6 (ordering), A7, A8, B5, spillover at close, status-by-name.*
+*Fixes: A2, A3, A4, A6, A8, B5, spillover at close, status-by-name.*
 
 - Schema migration v2. Epics keyed by `(increment_id, key)`. Issues keyed by
   `(increment_id, key)`, or a shared issue table plus an `increment_issues` membership
@@ -315,7 +315,7 @@ pass.
 
 ### Step 3: complete sprint picture and baseline
 
-*Fixes: A1, A5, scope KPI, burn-up, sprint stats, spillover filtering.*
+*Fixes: A1, A5, A7, scope KPI, burn-up, sprint stats, spillover filtering.*
 
 - Sprint scoping by board and date window. Then fetch **all issues in the increment's
   sprints** (`sprint in (...)`, sub-tasks optional) and classify each as planned

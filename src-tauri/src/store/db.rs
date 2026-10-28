@@ -24,8 +24,15 @@ pub fn open_in_memory() -> AppResult<Connection> {
 fn migrate(conn: &Connection) -> AppResult<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version < 1 {
-        conn.execute_batch(
-            r#"
+        conn.execute_batch(SCHEMA_V1)?;
+    }
+    if version < 2 {
+        conn.execute_batch(MIGRATE_V2)?;
+    }
+    Ok(())
+}
+
+const SCHEMA_V1: &str = r#"
             CREATE TABLE IF NOT EXISTS settings (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -107,11 +114,76 @@ fn migrate(conn: &Connection) -> AppResult<()> {
                 last_full_sync TEXT NOT NULL
             );
             PRAGMA user_version = 1;
-            "#,
-        )?;
-    }
-    Ok(())
-}
+"#;
+
+/// v2: epics and issues are cached per increment. v1 keyed them by Jira key
+/// alone, so an epic planned in two increments (carried over) belonged to
+/// whichever increment synced last. The cache is rebuilt on the next sync;
+/// settings, increments and snapshots are kept.
+const MIGRATE_V2: &str = r#"
+            BEGIN;
+            DROP TABLE IF EXISTS issue_sprints;
+            DROP TABLE IF EXISTS status_events;
+            DROP TABLE IF EXISTS issues;
+            DROP TABLE IF EXISTS epics;
+            DELETE FROM sync_state;
+            CREATE TABLE epics (
+                increment_id      INTEGER NOT NULL,
+                key               TEXT NOT NULL,
+                name              TEXT NOT NULL,
+                owner             TEXT,
+                sp                REAL,
+                start_date        TEXT,
+                end_date          TEXT,
+                status_category   TEXT NOT NULL,
+                carried_from      TEXT,
+                removed_from_plan INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (increment_id, key)
+            );
+            CREATE TABLE issues (
+                increment_id      INTEGER NOT NULL,
+                key               TEXT NOT NULL,
+                epic_key          TEXT NOT NULL,
+                summary           TEXT NOT NULL,
+                sp                REAL,
+                effective_sp      REAL NOT NULL,
+                sp_imputed        INTEGER NOT NULL,
+                status            TEXT NOT NULL,
+                status_category   TEXT NOT NULL,
+                resolution        TEXT,
+                descoped          INTEGER NOT NULL,
+                blocked           INTEGER NOT NULL,
+                assignee          TEXT,
+                created           TEXT NOT NULL,
+                done_at           TEXT,
+                reopened          INTEGER NOT NULL,
+                current_sprint_id INTEGER,
+                spill_count       INTEGER NOT NULL,
+                PRIMARY KEY (increment_id, key)
+            );
+            CREATE INDEX idx_issues_epic ON issues(increment_id, epic_key);
+            CREATE TABLE issue_sprints (
+                increment_id     INTEGER NOT NULL,
+                issue_key        TEXT NOT NULL,
+                sprint_id        INTEGER NOT NULL,
+                was_committed    INTEGER NOT NULL,
+                added_mid_sprint INTEGER NOT NULL,
+                done_at_close    INTEGER,
+                PRIMARY KEY (increment_id, issue_key, sprint_id)
+            );
+            CREATE TABLE status_events (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                increment_id  INTEGER NOT NULL,
+                issue_key     TEXT NOT NULL,
+                at            TEXT NOT NULL,
+                from_category TEXT NOT NULL,
+                to_category   TEXT NOT NULL
+            );
+            CREATE INDEX idx_status_events_issue ON status_events(increment_id, issue_key);
+            ALTER TABLE sprints ADD COLUMN complete_date TEXT;
+            PRAGMA user_version = 2;
+            COMMIT;
+"#;
 
 pub fn get_setting(conn: &Connection, key: &str) -> AppResult<Option<String>> {
     let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
@@ -129,4 +201,48 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
         [key, value],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v2_migration_keeps_configuration_and_resets_the_cache() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO settings(key, value) VALUES ('projects', '[\"ABC\"]');
+             INSERT INTO increments(name, jql, start_date, end_date, is_active)
+               VALUES ('Increment 25', 'x', '2026-01-05', '2026-03-27', 1);
+             INSERT INTO epics(key, increment_id, name, status_category) VALUES ('E-1', 1, 'Epic', 'new');
+             INSERT INTO sprints(id, name, state) VALUES (7, 'S7', 'closed');
+             INSERT INTO snapshots(increment_id, taken_at, done_sp, scope_sp, in_progress_sp)
+               VALUES (1, '2026-01-10T00:00:00Z', 1, 10, 2);
+             INSERT INTO sync_state(increment_id, last_full_sync) VALUES (1, '2026-01-10T00:00:00Z');",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(get_setting(&conn, "projects").unwrap().as_deref(), Some("[\"ABC\"]"));
+        assert_eq!(count("increments"), 1);
+        assert_eq!(count("snapshots"), 1);
+        assert_eq!(count("sprints"), 1);
+        assert_eq!(count("epics"), 0, "cache rebuilt on next sync");
+        assert_eq!(count("sync_state"), 0, "increment shows as not yet synced");
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 2);
+
+        // The same epic can now be cached for two increments.
+        conn.execute_batch(
+            "INSERT INTO epics(increment_id, key, name, status_category) VALUES (1, 'E-1', 'Epic', 'new');
+             INSERT INTO epics(increment_id, key, name, status_category) VALUES (2, 'E-1', 'Epic', 'new');",
+        )
+        .unwrap();
+    }
 }

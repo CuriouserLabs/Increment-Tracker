@@ -42,6 +42,7 @@ export function TopBar() {
   };
 
   const increments = settings?.increments ?? [];
+  const warnings = sync.data?.warnings ?? [];
 
   return (
     <header className="topbar">
@@ -63,6 +64,11 @@ export function TopBar() {
       {sync.isError && (
         <span className="synced" style={{ color: "var(--bad)" }}>
           Sync failed: {String(sync.error)}
+        </span>
+      )}
+      {!syncing && warnings.length > 0 && (
+        <span className="synced" style={{ color: "var(--warn)" }} title={warnings.join("\n\n")}>
+          ⚠ {warnings.length} sync warning{warnings.length > 1 ? "s" : ""}
         </span>
       )}
       <button className="btn" onClick={onSync} disabled={syncing || incrementId == null}>

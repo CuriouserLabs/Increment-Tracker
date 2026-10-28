@@ -54,6 +54,8 @@ pub struct StatusCategoryDto {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatusDto {
+    #[serde(default)]
+    pub id: Option<String>,
     pub name: String,
     #[serde(default)]
     pub status_category: Option<StatusCategoryDto>,
@@ -80,9 +82,34 @@ pub struct HistoryDto {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChangelogDto {
     #[serde(default)]
     pub histories: Vec<HistoryDto>,
+    /// Total history entries; Cloud embeds at most a page of them in search
+    /// results, so `histories` can be shorter than this.
+    #[serde(default)]
+    pub total: Option<i64>,
+}
+
+impl ChangelogDto {
+    pub fn is_truncated(&self) -> bool {
+        self.total
+            .map(|t| t > self.histories.len() as i64)
+            .unwrap_or(false)
+    }
+}
+
+/// Cloud `/issue/{key}/changelog` page.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangelogPageDto {
+    #[serde(default)]
+    pub values: Vec<HistoryDto>,
+    #[serde(default)]
+    pub total: Option<i64>,
+    #[serde(default)]
+    pub is_last: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

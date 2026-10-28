@@ -6,7 +6,7 @@ use chrono::Utc;
 use tauri::State;
 
 use crate::domain::model::{Epic, Increment, Issue, Sprint};
-use crate::domain::progress::{breakdown, expected_progress};
+use crate::domain::progress::{breakdown, expected_progress, planned_issues};
 use crate::domain::sprint_naming::{self, SprintNaming};
 use crate::domain::view::*;
 use crate::domain::{insights, spillover, timeline};
@@ -56,8 +56,10 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
     let inc = &bundle.increment;
     // Drop old sprints that spilled issues dragged in from prior increments.
     let sprints = increment_sprints(inc, bundle.sprints, &naming);
+    // Increment-level numbers leave out epics that were removed from the plan.
+    let planned = planned_issues(&bundle.epics, &bundle.issues);
 
-    let b = breakdown(&bundle.issues);
+    let b = breakdown(&planned);
     let expected = expected_progress(inc.start_date, inc.end_date, today);
 
     // Scope change since the first sync of this increment.
@@ -69,8 +71,7 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
         None => (0.0, 0.0),
     };
 
-    let chronic_spill_count = bundle
-        .issues
+    let chronic_spill_count = planned
         .iter()
         .filter(|i| i.in_scope() && !i.is_done() && i.spill_count >= 2)
         .count() as u32;
@@ -83,7 +84,7 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
         blocked_sp: b.blocked_sp,
         expected_progress: expected,
         variance: b.progress - expected,
-        carried_forward_sp: spillover::carried_forward_sp(&bundle.issues),
+        carried_forward_sp: spillover::carried_forward_sp(&planned),
         chronic_spill_count,
         scope_added_sp: scope_added,
         scope_removed_sp: scope_removed,
@@ -99,7 +100,7 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
     Ok(DashboardData {
         kpis,
         gantt: timeline::gantt(inc, &bundle.epics, &bundle.issues, today),
-        burnup: timeline::burnup(inc, &sprints, &bundle.issues, &bundle.snapshots, now),
+        burnup: timeline::burnup(inc, &sprints, &planned, &bundle.snapshots, now),
         sprint_completion: timeline::sprint_completion(&sprints, &bundle.issues),
         insights: insights::generate(inc, &bundle.epics, &bundle.issues, &sprints, today),
         sprints: sorted_sprints(sprints),

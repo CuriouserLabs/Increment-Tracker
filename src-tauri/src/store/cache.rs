@@ -2,6 +2,8 @@
 //! issues/links/events wholesale per sync (a sync is the unit of
 //! consistency). Read path: reconstruct domain types for the query layer.
 
+use std::collections::{HashMap, HashSet};
+
 use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{params, Connection};
 
@@ -75,18 +77,9 @@ pub fn upsert_increment(
 }
 
 pub fn delete_increment(conn: &Connection, id: i64) -> AppResult<()> {
-    conn.execute(
-        "DELETE FROM issues WHERE epic_key IN (SELECT key FROM epics WHERE increment_id = ?1)",
-        [id],
-    )?;
-    conn.execute(
-        "DELETE FROM issue_sprints WHERE issue_key NOT IN (SELECT key FROM issues)",
-        [],
-    )?;
-    conn.execute(
-        "DELETE FROM status_events WHERE issue_key NOT IN (SELECT key FROM issues)",
-        [],
-    )?;
+    conn.execute("DELETE FROM issue_sprints WHERE increment_id = ?1", [id])?;
+    conn.execute("DELETE FROM status_events WHERE increment_id = ?1", [id])?;
+    conn.execute("DELETE FROM issues WHERE increment_id = ?1", [id])?;
     conn.execute("DELETE FROM epics WHERE increment_id = ?1", [id])?;
     conn.execute("DELETE FROM snapshots WHERE increment_id = ?1", [id])?;
     conn.execute("DELETE FROM sync_state WHERE increment_id = ?1", [id])?;
@@ -104,6 +97,18 @@ pub fn set_active_increment(conn: &Connection, id: i64) -> AppResult<()> {
 // Sync write path
 // ---------------------------------------------------------------------------
 
+/// Keys of every epic cached for the increment, including ones already
+/// badged "removed from plan".
+pub fn epic_keys(conn: &Connection, increment_id: i64) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT key FROM epics WHERE increment_id = ?1 ORDER BY key")?;
+    let rows = stmt.query_map([increment_id], |row| row.get(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// `epics` are the epics currently matched by the increment JQL; cached
+/// epics missing from it are kept and badged "removed from plan". `issues`
+/// may include children of those removed epics — they stay visible on the
+/// epic but are left out of the increment snapshot.
 pub fn save_sync_result(
     conn: &mut Connection,
     increment_id: i64,
@@ -122,7 +127,7 @@ pub fn save_sync_result(
         tx.execute(
             "INSERT INTO epics(key, increment_id, name, owner, sp, start_date, end_date, status_category, carried_from, removed_from_plan)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,0)
-             ON CONFLICT(key) DO UPDATE SET increment_id=?2, name=?3, owner=?4, sp=?5,
+             ON CONFLICT(increment_id, key) DO UPDATE SET name=?3, owner=?4, sp=?5,
                start_date=?6, end_date=?7, status_category=?8, carried_from=?9, removed_from_plan=0",
             params![
                 e.key,
@@ -138,27 +143,23 @@ pub fn save_sync_result(
         )?;
     }
 
-    // Replace issue data for every epic of this increment.
-    tx.execute(
-        "DELETE FROM issue_sprints WHERE issue_key IN
-           (SELECT key FROM issues WHERE epic_key IN (SELECT key FROM epics WHERE increment_id = ?1))",
-        [increment_id],
-    )?;
-    tx.execute(
-        "DELETE FROM status_events WHERE issue_key IN
-           (SELECT key FROM issues WHERE epic_key IN (SELECT key FROM epics WHERE increment_id = ?1))",
-        [increment_id],
-    )?;
-    tx.execute(
-        "DELETE FROM issues WHERE epic_key IN (SELECT key FROM epics WHERE increment_id = ?1)",
-        [increment_id],
-    )?;
+    // Replace this increment's issue data wholesale; other increments that
+    // share an epic or issue keep their own copies.
+    tx.execute("DELETE FROM issue_sprints WHERE increment_id = ?1", [increment_id])?;
+    tx.execute("DELETE FROM status_events WHERE increment_id = ?1", [increment_id])?;
+    tx.execute("DELETE FROM issues WHERE increment_id = ?1", [increment_id])?;
 
+    let mut seen: HashSet<&str> = HashSet::new();
     for i in issues {
+        // A custom children clause can return the same issue twice.
+        if !seen.insert(i.key.as_str()) {
+            continue;
+        }
         tx.execute(
             "INSERT INTO issues(key, epic_key, summary, sp, effective_sp, sp_imputed, status, status_category,
-                resolution, descoped, blocked, assignee, created, done_at, reopened, current_sprint_id, spill_count)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                resolution, descoped, blocked, assignee, created, done_at, reopened, current_sprint_id, spill_count,
+                increment_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
             params![
                 i.key,
                 i.epic_key,
@@ -177,13 +178,15 @@ pub fn save_sync_result(
                 i.reopened as i64,
                 i.current_sprint_id,
                 i.spill_count,
+                increment_id,
             ],
         )?;
         for l in &i.sprints {
             tx.execute(
-                "INSERT OR REPLACE INTO issue_sprints(issue_key, sprint_id, was_committed, added_mid_sprint, done_at_close)
-                 VALUES (?1,?2,?3,?4,?5)",
+                "INSERT OR REPLACE INTO issue_sprints(increment_id, issue_key, sprint_id, was_committed, added_mid_sprint, done_at_close)
+                 VALUES (?1,?2,?3,?4,?5,?6)",
                 params![
+                    increment_id,
                     i.key,
                     l.sprint_id,
                     l.was_committed as i64,
@@ -194,29 +197,31 @@ pub fn save_sync_result(
         }
         for ev in &i.status_events {
             tx.execute(
-                "INSERT INTO status_events(issue_key, at, from_category, to_category) VALUES (?1,?2,?3,?4)",
-                params![i.key, ev.at.to_rfc3339(), ev.from.as_str(), ev.to.as_str()],
+                "INSERT INTO status_events(increment_id, issue_key, at, from_category, to_category) VALUES (?1,?2,?3,?4,?5)",
+                params![increment_id, i.key, ev.at.to_rfc3339(), ev.from.as_str(), ev.to.as_str()],
             )?;
         }
     }
 
     for s in sprints {
         tx.execute(
-            "INSERT INTO sprints(id, name, state, start_date, end_date, board_id) VALUES (?1,?2,?3,?4,?5,?6)
-             ON CONFLICT(id) DO UPDATE SET name=?2, state=?3, start_date=?4, end_date=?5, board_id=?6",
+            "INSERT INTO sprints(id, name, state, start_date, end_date, complete_date, board_id) VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET name=?2, state=?3, start_date=?4, end_date=?5, complete_date=?6, board_id=?7",
             params![
                 s.id,
                 s.name,
                 s.state.as_str(),
                 s.start_date.map(|d| d.to_rfc3339()),
                 s.end_date.map(|d| d.to_rfc3339()),
+                s.complete_date.map(|d| d.to_rfc3339()),
                 s.board_id,
             ],
         )?;
     }
 
-    // Snapshot for the burn-up scope line + sync timestamp.
-    let b = crate::domain::progress::breakdown(issues);
+    // Snapshot for the burn-up scope line + sync timestamp. Only epics still
+    // in the plan count toward the increment's scope.
+    let b = crate::domain::progress::breakdown(&crate::domain::progress::planned_issues(epics, issues));
     let now = Utc::now().to_rfc3339();
     tx.execute(
         "INSERT INTO snapshots(increment_id, taken_at, done_sp, scope_sp, in_progress_sp) VALUES (?1,?2,?3,?4,?5)",
@@ -269,10 +274,10 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
         .collect::<Result<_, _>>()?;
 
     let mut stmt = conn.prepare(
-        "SELECT i.key, i.epic_key, i.summary, i.sp, i.effective_sp, i.sp_imputed, i.status, i.status_category,
-                i.resolution, i.descoped, i.blocked, i.assignee, i.created, i.done_at, i.reopened,
-                i.current_sprint_id, i.spill_count
-         FROM issues i WHERE i.epic_key IN (SELECT key FROM epics WHERE increment_id = ?1)",
+        "SELECT key, epic_key, summary, sp, effective_sp, sp_imputed, status, status_category,
+                resolution, descoped, blocked, assignee, created, done_at, reopened,
+                current_sprint_id, spill_count
+         FROM issues WHERE increment_id = ?1",
     )?;
     let mut issues: Vec<Issue> = stmt
         .query_map([increment_id], |row| {
@@ -300,38 +305,58 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
         })?
         .collect::<Result<_, _>>()?;
 
-    // Attach sprint links and status events.
+    // Attach sprint links and status events (one query each, grouped by issue).
     {
-        let mut link_stmt = conn.prepare(
-            "SELECT sprint_id, was_committed, added_mid_sprint, done_at_close FROM issue_sprints WHERE issue_key = ?1",
+        let mut links: HashMap<String, Vec<IssueSprint>> = HashMap::new();
+        let mut stmt = conn.prepare(
+            "SELECT issue_key, sprint_id, was_committed, added_mid_sprint, done_at_close
+             FROM issue_sprints WHERE increment_id = ?1 ORDER BY issue_key, sprint_id",
         )?;
-        let mut ev_stmt = conn.prepare(
-            "SELECT at, from_category, to_category FROM status_events WHERE issue_key = ?1 ORDER BY at",
+        let rows = stmt.query_map([increment_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                IssueSprint {
+                    sprint_id: row.get(1)?,
+                    was_committed: row.get::<_, i64>(2)? != 0,
+                    added_mid_sprint: row.get::<_, i64>(3)? != 0,
+                    done_at_close: row.get::<_, Option<i64>>(4)?.map(|v| v != 0),
+                },
+            ))
+        })?;
+        for row in rows {
+            let (key, link) = row?;
+            links.entry(key).or_default().push(link);
+        }
+
+        let mut events: HashMap<String, Vec<StatusEvent>> = HashMap::new();
+        let mut stmt = conn.prepare(
+            "SELECT issue_key, at, from_category, to_category
+             FROM status_events WHERE increment_id = ?1 ORDER BY at, id",
         )?;
+        let rows = stmt.query_map([increment_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                StatusEvent {
+                    at: parse_dt_col(row.get::<_, String>(1)?),
+                    from: StatusCategory::parse(&row.get::<_, String>(2)?),
+                    to: StatusCategory::parse(&row.get::<_, String>(3)?),
+                },
+            ))
+        })?;
+        for row in rows {
+            let (key, ev) = row?;
+            events.entry(key).or_default().push(ev);
+        }
+
         for issue in issues.iter_mut() {
-            issue.sprints = link_stmt
-                .query_map([&issue.key], |row| {
-                    Ok(IssueSprint {
-                        sprint_id: row.get(0)?,
-                        was_committed: row.get::<_, i64>(1)? != 0,
-                        added_mid_sprint: row.get::<_, i64>(2)? != 0,
-                        done_at_close: row.get::<_, Option<i64>>(3)?.map(|v| v != 0),
-                    })
-                })?
-                .collect::<Result<_, _>>()?;
-            issue.status_events = ev_stmt
-                .query_map([&issue.key], |row| {
-                    Ok(StatusEvent {
-                        at: parse_dt_col(row.get::<_, String>(0)?),
-                        from: StatusCategory::parse(&row.get::<_, String>(1)?),
-                        to: StatusCategory::parse(&row.get::<_, String>(2)?),
-                    })
-                })?
-                .collect::<Result<_, _>>()?;
+            issue.sprints = links.remove(&issue.key).unwrap_or_default();
+            issue.status_events = events.remove(&issue.key).unwrap_or_default();
         }
     }
 
-    let mut stmt = conn.prepare("SELECT id, name, state, start_date, end_date, board_id FROM sprints")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, name, state, start_date, end_date, complete_date, board_id FROM sprints",
+    )?;
     let all_sprints: Vec<Sprint> = stmt
         .query_map([], |row| {
             Ok(Sprint {
@@ -340,12 +365,13 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
                 state: SprintState::parse(&row.get::<_, String>(2)?),
                 start_date: row.get::<_, Option<String>>(3)?.map(parse_dt_col),
                 end_date: row.get::<_, Option<String>>(4)?.map(parse_dt_col),
-                board_id: row.get(5)?,
+                complete_date: row.get::<_, Option<String>>(5)?.map(parse_dt_col),
+                board_id: row.get(6)?,
             })
         })?
         .collect::<Result<_, _>>()?;
     // Only sprints referenced by this increment's issues.
-    let referenced: std::collections::HashSet<i64> = issues
+    let referenced: HashSet<i64> = issues
         .iter()
         .flat_map(|i| i.sprints.iter().map(|l| l.sprint_id))
         .collect();
@@ -462,5 +488,97 @@ mod tests {
         let bundle = load_bundle(&conn, inc.id).unwrap();
         assert_eq!(bundle.epics.len(), 1);
         assert!(bundle.epics[0].removed_from_plan);
+    }
+
+    fn two_increments(conn: &Connection) -> (Increment, Increment) {
+        let a = upsert_increment(conn, None, "Increment 24", "a", date(2025, 10, 1), date(2025, 12, 26)).unwrap();
+        let b = upsert_increment(conn, None, "Increment 25", "b", date(2026, 1, 5), date(2026, 3, 27)).unwrap();
+        (a, b)
+    }
+
+    fn keys(bundle: &IncrementBundle) -> (Vec<String>, Vec<String>) {
+        let mut e: Vec<String> = bundle.epics.iter().map(|e| e.key.clone()).collect();
+        let mut i: Vec<String> = bundle.issues.iter().map(|i| i.key.clone()).collect();
+        e.sort();
+        i.sort();
+        (e, i)
+    }
+
+    #[test]
+    fn shared_epic_stays_in_both_increments_whatever_the_sync_order() {
+        // A carried-over epic (fixVersion 24 and 25) is matched by both JQLs.
+        let shared = epic("E-1", "Carried epic");
+        let child = issue("A-1", "E-1", 5.0, InProgress);
+
+        for inc25_first in [true, false] {
+            let mut conn = open_in_memory().unwrap();
+            let (inc24, inc25) = two_increments(&conn);
+            let order = if inc25_first { [inc25.id, inc24.id] } else { [inc24.id, inc25.id] };
+            for id in order {
+                save_sync_result(&mut conn, id, &[shared.clone()], &[child.clone()], &[]).unwrap();
+            }
+            for id in [inc24.id, inc25.id] {
+                let b = load_bundle(&conn, id).unwrap();
+                assert_eq!(keys(&b), (vec!["E-1".into()], vec!["A-1".into()]));
+                assert!(!b.epics[0].removed_from_plan);
+            }
+        }
+    }
+
+    #[test]
+    fn issue_reparented_into_another_increment_does_not_abort_sync() {
+        let mut conn = open_in_memory().unwrap();
+        let (inc24, inc25) = two_increments(&conn);
+        save_sync_result(&mut conn, inc24.id, &[epic("E-1", "Old")], &[issue("A-1", "E-1", 3.0, New)], &[])
+            .unwrap();
+        // A-1 is moved under E-2 (Increment 25) in Jira; Increment 24 is not re-synced.
+        save_sync_result(&mut conn, inc25.id, &[epic("E-2", "New")], &[issue("A-1", "E-2", 3.0, New)], &[])
+            .unwrap();
+        assert_eq!(load_bundle(&conn, inc25.id).unwrap().issues[0].epic_key, "E-2");
+        assert_eq!(load_bundle(&conn, inc24.id).unwrap().issues[0].epic_key, "E-1");
+    }
+
+    #[test]
+    fn removed_epic_keeps_its_children_but_leaves_the_snapshot() {
+        let mut conn = open_in_memory().unwrap();
+        let inc = upsert_increment(&conn, None, "Increment 25", "x", date(2026, 1, 5), date(2026, 3, 27)).unwrap();
+        let epics = [epic("E-1", "Stays"), epic("E-2", "Leaves the JQL")];
+        let issues = [issue("A-1", "E-1", 5.0, Done), issue("A-2", "E-2", 8.0, Done)];
+        save_sync_result(&mut conn, inc.id, &epics, &issues, &[]).unwrap();
+        // E-2 no longer matches the JQL; the sync still fetches its children.
+        save_sync_result(&mut conn, inc.id, &epics[..1], &issues, &[]).unwrap();
+
+        let b = load_bundle(&conn, inc.id).unwrap();
+        let e2 = b.epics.iter().find(|e| e.key == "E-2").unwrap();
+        assert!(e2.removed_from_plan);
+        assert!(b.issues.iter().any(|i| i.epic_key == "E-2"), "E-2 keeps its children");
+        let last = b.snapshots.last().unwrap();
+        assert_eq!(last.scope_sp, 5.0, "only epics still in the plan are scope");
+    }
+
+    #[test]
+    fn duplicate_issue_in_one_sync_is_stored_once() {
+        let mut conn = open_in_memory().unwrap();
+        let inc = upsert_increment(&conn, None, "Increment 25", "x", date(2026, 1, 5), date(2026, 3, 27)).unwrap();
+        let mut a = issue("A-1", "E-1", 5.0, InProgress);
+        a.status_events = vec![StatusEvent { at: dt(2026, 1, 10), from: New, to: InProgress }];
+        save_sync_result(&mut conn, inc.id, &[epic("E-1", "Epic")], &[a.clone(), a], &[]).unwrap();
+        let b = load_bundle(&conn, inc.id).unwrap();
+        assert_eq!(b.issues.len(), 1);
+        assert_eq!(b.issues[0].status_events.len(), 1);
+    }
+
+    #[test]
+    fn sprint_complete_date_round_trips() {
+        let mut conn = open_in_memory().unwrap();
+        let inc = upsert_increment(&conn, None, "Increment 25", "x", date(2026, 1, 5), date(2026, 3, 27)).unwrap();
+        let mut s = sprint(1, "S1", SprintState::Closed, dt(2026, 1, 5), dt(2026, 1, 16));
+        s.complete_date = Some(dt(2026, 1, 19));
+        let mut i = issue("A-1", "E-1", 5.0, Done);
+        i.sprints = vec![IssueSprint { sprint_id: 1, was_committed: true, added_mid_sprint: false, done_at_close: Some(true) }];
+        save_sync_result(&mut conn, inc.id, &[epic("E-1", "Epic")], &[i], &[s]).unwrap();
+        let b = load_bundle(&conn, inc.id).unwrap();
+        assert_eq!(b.sprints[0].complete_date, Some(dt(2026, 1, 19)));
+        assert_eq!(b.sprints[0].closed_at(), Some(dt(2026, 1, 19)));
     }
 }

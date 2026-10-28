@@ -36,6 +36,13 @@ export function EpicDetailPage() {
       const issues = data.issues.filter((i) => i.currentSprintId === sprint.id);
       if (issues.length > 0) groups.push({ title: sprint.name, issues });
     }
+    // Issues whose sprint isn't one of this increment's (e.g. finished in an
+    // earlier increment) must still be listed somewhere.
+    const shown = new Set(data.sprints.map((s) => s.id));
+    const elsewhere = data.issues.filter(
+      (i) => i.currentSprintId != null && !shown.has(i.currentSprintId),
+    );
+    if (elsewhere.length > 0) groups.push({ title: "Other sprints", issues: elsewhere });
     const backlog = data.issues.filter((i) => i.currentSprintId == null);
     if (backlog.length > 0) groups.push({ title: "No sprint", issues: backlog });
   } else {

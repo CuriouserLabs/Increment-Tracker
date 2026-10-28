@@ -7,7 +7,7 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::model::{Issue, StatusCategory};
+use super::model::{Epic, Issue, StatusCategory};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -107,6 +107,23 @@ pub fn breakdown(issues: &[Issue]) -> ProgressBreakdown {
     b
 }
 
+/// Issues that count toward the increment's totals: children of epics still
+/// in the plan. Epics that left the increment JQL stay visible with their
+/// children, but their work is no longer the increment's scope.
+pub fn planned_issues(epics: &[Epic], issues: &[Issue]) -> Vec<Issue> {
+    use std::collections::HashSet;
+    let planned: HashSet<&str> = epics
+        .iter()
+        .filter(|e| !e.removed_from_plan)
+        .map(|e| e.key.as_str())
+        .collect();
+    issues
+        .iter()
+        .filter(|i| planned.contains(i.epic_key.as_str()))
+        .cloned()
+        .collect()
+}
+
 /// Linear time expectation in [0, 1] — deliberately naive and explainable.
 pub fn expected_progress(start: NaiveDate, end: NaiveDate, today: NaiveDate) -> f64 {
     let total = (end - start).num_days();
@@ -177,6 +194,17 @@ mod tests {
         impute_story_points(&mut issues);
         assert_eq!(issues[0].effective_sp, 0.0);
         assert!(!issues[0].sp_imputed);
+    }
+
+    #[test]
+    fn planned_issues_leave_out_removed_epics() {
+        let mut gone = epic("E-2", "Moved to next increment");
+        gone.removed_from_plan = true;
+        let epics = vec![epic("E-1", "Planned"), gone];
+        let issues = vec![issue("A-1", "E-1", 5.0, Done), issue("A-2", "E-2", 8.0, New)];
+        let planned = planned_issues(&epics, &issues);
+        assert_eq!(planned.len(), 1);
+        assert_eq!(planned[0].key, "A-1");
     }
 
     #[test]

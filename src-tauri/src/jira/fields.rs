@@ -26,7 +26,9 @@ impl FieldMapping {
 
 /// Candidate names in priority order, lowercase.
 const STORY_POINT_NAMES: &[&str] = &["story points", "story point estimate"];
-const EPIC_LINK_NAMES: &[&str] = &["epic link", "parent link"];
+// Not "Parent Link": in Advanced Roadmaps that links an epic to its
+// initiative, not a story to its epic.
+const EPIC_LINK_NAMES: &[&str] = &["epic link"];
 const SPRINT_NAMES: &[&str] = &["sprint"];
 const EPIC_START_NAMES: &[&str] = &["start date", "target start"];
 const EPIC_END_NAMES: &[&str] = &["target end"];
@@ -77,6 +79,12 @@ mod tests {
         assert_eq!(m.sprint.as_deref(), Some("customfield_10020"));
         assert_eq!(m.epic_end.as_deref(), Some("duedate"));
         assert!(m.is_usable());
+    }
+
+    #[test]
+    fn parent_link_is_not_an_epic_link() {
+        let fields = vec![field("customfield_12000", "Parent Link")];
+        assert_eq!(discover(&fields).epic_link, None);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use chrono::Utc;
 
 use super::model::{Issue, Sprint, SprintState, StatusCategory};
+use super::progress::planned_issues;
 use super::view::{SpilledIssueRow, SpilloverReport, SprintCompletionPoint};
 
 pub fn sprint_stats(sprint: &Sprint, issues: &[Issue]) -> SprintCompletionPoint {
@@ -92,7 +93,9 @@ pub fn report(epics: &[super::model::Epic], issues: &[Issue], sprints: &[Sprint]
             .collect()
     };
 
-    let mut all: Vec<SpilledIssueRow> = issues
+    // Issue lists and totals cover the plan; per-sprint stats all sprint work.
+    let planned = planned_issues(epics, issues);
+    let mut all: Vec<SpilledIssueRow> = planned
         .iter()
         .filter(|i| i.in_scope() && i.spill_count >= 1)
         .map(|i| SpilledIssueRow {
@@ -122,7 +125,7 @@ pub fn report(epics: &[super::model::Epic], issues: &[Issue], sprints: &[Sprint]
     let per_sprint = closed.iter().map(|s| sprint_stats(s, issues)).collect();
 
     SpilloverReport {
-        carried_forward_sp: carried_forward_sp(issues),
+        carried_forward_sp: carried_forward_sp(&planned),
         chronic,
         all,
         carried_epics: epics

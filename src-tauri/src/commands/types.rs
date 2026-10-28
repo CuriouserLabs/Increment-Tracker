@@ -121,6 +121,10 @@ pub struct SyncSummary {
     pub sprints: u32,
     #[ts(type = "number")]
     pub duration_ms: u64,
+    /// Issues the children query returned that belong to no increment epic.
+    pub dropped_issues: u32,
+    /// Things the user should know about this sync (partial data etc.).
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
