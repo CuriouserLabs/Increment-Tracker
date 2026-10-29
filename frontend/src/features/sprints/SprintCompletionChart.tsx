@@ -15,6 +15,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import type { SprintCompletionPoint } from "@/api/types";
+import { legendProps } from "@/lib/chart";
 
 export function SprintCompletionChart({ points }: { points: SprintCompletionPoint[] }) {
   const navigate = useNavigate();
@@ -45,7 +46,7 @@ export function SprintCompletionChart({ points }: { points: SprintCompletionPoin
             }}
             labelStyle={{ color: "var(--text)" }}
           />
-          <Legend wrapperStyle={{ fontSize: 12 }} />
+          <Legend {...legendProps} />
           <Bar dataKey="committedDoneSp" name="Committed, done" stackId="committed" fill="var(--good)" {...bar} />
           <Bar dataKey="committedOpenSp" name="Committed, not done" stackId="committed" fill="var(--bad)" {...bar} />
           <Bar dataKey="addedDoneSp" name="Added, done" stackId="added" fill="var(--accent)" {...bar} />

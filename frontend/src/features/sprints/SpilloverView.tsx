@@ -1,5 +1,5 @@
-// The leadership view: carried-forward SP, chronic offenders, every spilled
-// issue (worst first), and epics carried across increments.
+// The Sprints page's Spillover tab: carried-forward SP, chronic offenders,
+// every spilled issue (worst first), and epics carried across increments.
 
 import { useSettings, useSpillover } from "@/api/queries";
 import type { SpilledIssueRow } from "@/api/types";
@@ -11,7 +11,7 @@ import { fmtPct, fmtSp } from "@/lib/format";
 import { openInJira } from "@/lib/jira";
 import { useUiStore } from "@/store/ui";
 
-export function SpilloverPage() {
+export function SpilloverView() {
   const { incrementId } = useUiStore();
   const { data, isLoading, error } = useSpillover(incrementId);
   const { data: settings } = useSettings();
@@ -56,8 +56,6 @@ export function SpilloverPage() {
 
   return (
     <div>
-      <h1 className="page-title">Spillover</h1>
-
       <div className="kpi-strip">
         <KpiCard
           label="Carried forward"

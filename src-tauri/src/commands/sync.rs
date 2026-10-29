@@ -132,14 +132,30 @@ pub async fn sync_increment(
             epic_fields.push(id);
         }
     }
-    let epic_outcome = search::search_all(&client, &epic_jql, &epic_fields, false, |n, total| {
-        emit_progress(&app, "epics", format!("Fetched {n} of {total} epics"));
-    })
-    .await?;
+    // Fetched in Jira rank order, so the PO's priority comes along for free.
+    let progress = |n: usize, total: i64| emit_progress(&app, "epics", format!("Fetched {n} of {total} epics"));
+    let ranked_jql = rank_ordered(&epic_jql);
+    let (epic_outcome, ranked) = match &ranked_jql {
+        Some(jql) => match search::search_all(&client, jql, &epic_fields, false, progress).await {
+            Ok(outcome) => (outcome, true),
+            // Jira without Jira Software has no Rank field.
+            Err(AppError::Jira { status: 400, .. }) => {
+                warnings.push("Jira couldn't order the epics by Rank, so the delivery board orders them by size.".into());
+                (search::search_all(&client, &epic_jql, &epic_fields, false, progress).await?, false)
+            }
+            Err(e) => return Err(e),
+        },
+        None => (search::search_all(&client, &epic_jql, &epic_fields, false, progress).await?, false),
+    };
     let epics: Vec<_> = epic_outcome
         .issues
         .iter()
-        .map(|dto| mapper::map_epic(dto, &mapping, &increment.name, &earlier_increments, &statuses))
+        .enumerate()
+        .map(|(n, dto)| {
+            let mut e = mapper::map_epic(dto, &mapping, &increment.name, &earlier_increments, &statuses);
+            e.rank = ranked.then_some(n as u32 + 1);
+            e
+        })
         .collect();
 
     // Epics that left the JQL since the last sync stay visible, badged
@@ -321,6 +337,7 @@ pub async fn sync_increment(
             &sprint_list,
             &increment_sprint_ids,
             new_baseline.as_ref(),
+            &warnings,
         )?;
         SyncSummary {
             epics: epics.len() as u32,
@@ -437,6 +454,12 @@ fn classify_sprint_issue(dto: &IssueDto, mapping: &FieldMapping, wanted: &HashSe
 /// JQL for the children of `keys` (comma-separated epic keys). Without a
 /// configured template it matches both linking models — Data Center's Epic
 /// Link and Cloud's `parent` — because a project set can mix the two.
+/// The epic query ordered by Jira rank; `None` when the increment's JQL
+/// already sets an order, which then stands.
+fn rank_ordered(jql: &str) -> Option<String> {
+    (!jql.to_lowercase().contains("order by")).then(|| format!("{jql} ORDER BY Rank ASC"))
+}
+
 fn children_jql(template: Option<&str>, has_epic_link: bool, keys: &str) -> String {
     match template {
         Some(t) => t.replace("{keys}", keys),
@@ -548,6 +571,15 @@ mod tests {
         assert_eq!(classify_sprint_issue(&cloud, &m, &wanted), ("BAU-3".into(), WorkOrigin::OtherEpic));
         let bug = dto("B-1", json!({}));
         assert_eq!(classify_sprint_issue(&bug, &m, &wanted), (String::new(), WorkOrigin::NoEpic));
+    }
+
+    #[test]
+    fn epics_are_ordered_by_rank_unless_the_query_orders_them() {
+        assert_eq!(
+            rank_ordered("project = ABC AND issuetype = Epic").as_deref(),
+            Some("project = ABC AND issuetype = Epic ORDER BY Rank ASC")
+        );
+        assert_eq!(rank_ordered("project = ABC ORDER BY created DESC"), None);
     }
 
     #[test]

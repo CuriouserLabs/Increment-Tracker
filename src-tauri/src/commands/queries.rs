@@ -2,20 +2,30 @@
 //! chart-ready view models via the domain layer. No network calls here —
 //! these answer instantly from SQLite.
 
-use chrono::Utc;
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
 use tauri::State;
 
+use crate::domain::changes::{self, ChangeReport};
+use crate::domain::delivery::{self, EpicDelivery};
+use crate::domain::flow::{self, FlowReport};
+use crate::domain::forecast::{self, Projection};
+use crate::domain::health::{self, HealthReport};
 use crate::domain::model::{Epic, Increment, Issue, Sprint};
 use crate::domain::progress::{
-    breakdown, epic_breakdown, epic_status_note, expected_progress, increment_scope, planned_issues,
+    breakdown, epic_breakdown, epic_status_note, increment_scope, planned_issues, ProgressBasis,
 };
 use crate::domain::scope::{self, ScopeChange};
 use crate::domain::sprint_naming::{self, SprintNaming};
 use crate::domain::view::*;
 use crate::domain::{insights, spillover, timeline};
 use crate::error::{AppError, AppResult};
+use crate::jira::fields::FieldMapping;
 use crate::store::cache::{self, IncrementBundle};
 use crate::AppState;
+
+use super::types::BoardRef;
 
 fn load(state: &State<'_, AppState>, increment_id: i64) -> AppResult<IncrementBundle> {
     let conn = state.db.lock().unwrap();
@@ -51,7 +61,13 @@ fn increment_sprints(
     }
 }
 
-fn epic_issues<'a>(issues: &'a [Issue], epic_key: &str) -> Vec<Issue> {
+/// The increment's sprints for a loaded bundle.
+fn bundle_sprints(state: &State<'_, AppState>, bundle: &IncrementBundle) -> Vec<Sprint> {
+    let naming = load_sprint_naming(state);
+    increment_sprints(&bundle.increment, bundle.sprints.clone(), &bundle.increment_sprint_ids, &naming)
+}
+
+fn epic_issues(issues: &[Issue], epic_key: &str) -> Vec<Issue> {
     issues
         .iter()
         .filter(|i| i.epic_key == epic_key)
@@ -59,23 +75,48 @@ fn epic_issues<'a>(issues: &'a [Issue], epic_key: &str) -> Vec<Issue> {
         .collect()
 }
 
+/// The forecast and every planned epic's delivery status — computed the
+/// same way for every screen that shows them.
+struct Outlook {
+    projection: Option<Projection>,
+    delivery: HashMap<String, EpicDelivery>,
+}
+
+fn outlook(bundle: &IncrementBundle, sprints: &[Sprint], scope: &[Issue], now: DateTime<Utc>) -> Outlook {
+    let planned = planned_issues(&bundle.epics, &bundle.issues);
+    let projection = forecast::project(&bundle.increment, sprints, scope, &planned, now);
+    let delivery = delivery::assess(
+        &bundle.increment,
+        &bundle.epics,
+        &bundle.issues,
+        scope,
+        breakdown(scope).basis,
+        projection.as_ref(),
+        now.date_naive(),
+    );
+    Outlook { projection, delivery }
+}
+
+/// Epic rows in delivery order (Jira rank); epics removed from the plan last.
+fn epic_rows(epics: &[Epic], issues: &[Issue], delivery: &HashMap<String, EpicDelivery>) -> Vec<EpicListRow> {
+    delivery::delivery_order(epics, issues)
+        .into_iter()
+        .chain(epics.iter().filter(|e| e.removed_from_plan))
+        .map(|e| epic_row(e, issues, delivery))
+        .collect()
+}
+
 #[tauri::command]
 pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult<DashboardData> {
-    let naming = load_sprint_naming(&state);
     let bundle = load(&state, increment_id)?;
+    let sprints = bundle_sprints(&state, &bundle);
     let now = Utc::now();
-    let today = now.date_naive();
     let inc = &bundle.increment;
-    // Drop old sprints that spilled issues dragged in from prior increments.
-    let sprints = increment_sprints(inc, bundle.sprints, &bundle.increment_sprint_ids, &naming);
     // Progress is measured on the increment's scope: planned epics' work
-    // that was still open when the increment started. Spillover counts
-    // cover every open issue of the planned epics.
+    // that was still open when the increment started.
     let scope = increment_scope(inc, &bundle.epics, &bundle.issues);
-    let planned = planned_issues(&bundle.epics, &bundle.issues);
-
     let b = breakdown(&scope);
-    let expected = expected_progress(inc.start_date, inc.end_date, today);
+    let Outlook { projection, delivery } = outlook(&bundle, &sprints, &scope, now);
 
     // Scope change against the baseline frozen at increment start.
     let change = bundle
@@ -83,10 +124,13 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
         .as_ref()
         .map(|base| scope::scope_change(inc, base, &scope));
 
-    let chronic_spill_count = planned
-        .iter()
-        .filter(|i| i.in_scope() && !i.is_done() && i.spill_count >= 2)
-        .count() as u32;
+    let sprint_completion = timeline::sprint_completion(&sprints, &bundle.issues);
+    let sum = |f: fn(&SprintCompletionPoint) -> f64| sprint_completion.iter().map(f).sum::<f64>();
+    let unplanned_sp = sum(|p| p.unplanned_sp);
+    let sprint_work_sp = sum(|p| p.committed_sp + p.added_sp);
+    let unplanned_count = sum(|p| (p.other_epic_count + p.no_epic_count) as f64) as u32;
+    let sprint_work_count = sum(|p| (p.planned_count + p.other_epic_count + p.no_epic_count) as f64) as u32;
+    let ratio = |part: f64, whole: f64| if whole > 0.0 { part / whole } else { 0.0 };
 
     let kpis = Kpis {
         progress: b.progress,
@@ -97,36 +141,56 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
         total_sp: b.total_sp,
         in_progress_sp: b.in_progress_sp,
         blocked_sp: b.blocked_sp,
-        expected_progress: expected,
-        variance: b.progress - expected,
-        carried_forward_sp: spillover::carried_forward_sp(&planned),
-        chronic_spill_count,
         baseline_sp: change.as_ref().map(|c| c.baseline_sp),
         scope_added_sp: change.as_ref().map_or(0.0, |c| c.added_sp),
         scope_removed_sp: change.as_ref().map_or(0.0, |c| c.removed_sp),
         scope_reestimated_sp: change.as_ref().map_or(0.0, |c| c.reestimated_sp),
         descoped_sp: b.descoped_sp,
         unestimated_count: b.unestimated_count,
-        imputed_ratio: if b.total_sp > 0.0 {
-            b.imputed_sp / b.total_sp
-        } else {
-            0.0
+        imputed_ratio: ratio(b.imputed_sp, b.total_sp),
+        unplanned_share: match b.basis {
+            ProgressBasis::StoryPoints => ratio(unplanned_sp, sprint_work_sp),
+            ProgressBasis::ItemCount => ratio(unplanned_count as f64, sprint_work_count as f64),
         },
+        unplanned_sp,
+        unplanned_count,
+        sprint_work_sp,
+        sprint_work_count,
     };
+
+    let mut burnup = timeline::burnup(
+        inc,
+        &sprints,
+        &scope,
+        &bundle.snapshots,
+        bundle.baseline.as_ref().map(|b| b.total_sp()),
+        now,
+    );
+    // The burn-up is in story points; an item-count forecast has no cone.
+    if let Some(p) = projection.as_ref().filter(|p| p.forecast.basis == ProgressBasis::StoryPoints) {
+        timeline::add_forecast_cone(&mut burnup, inc, &p.cone());
+    }
+    let forecast = projection.map(|p| p.forecast);
 
     Ok(DashboardData {
         kpis,
-        gantt: timeline::gantt(inc, &bundle.epics, &bundle.issues, today),
-        burnup: timeline::burnup(
+        insights: insights::generate(
             inc,
+            &bundle.epics,
+            &bundle.issues,
             &sprints,
-            &scope,
-            &bundle.snapshots,
-            bundle.baseline.as_ref().map(|b| b.total_sp()),
-            now,
+            &delivery,
+            forecast.as_ref(),
+            now.date_naive(),
         ),
-        sprint_completion: timeline::sprint_completion(&sprints, &bundle.issues),
-        insights: insights::generate(inc, &bundle.epics, &bundle.issues, &sprints, today),
+        forecast,
+        epics: epic_rows(&bundle.epics, &bundle.issues, &delivery)
+            .into_iter()
+            .filter(|r| !r.epic.removed_from_plan)
+            .collect(),
+        gantt: timeline::gantt(&bundle.epics, &bundle.issues, &delivery),
+        burnup,
+        sprint_completion,
         sprints: sorted_sprints(sprints),
         last_synced: bundle.last_synced,
         increment: bundle.increment,
@@ -135,19 +199,11 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
 
 #[tauri::command]
 pub fn get_epics(state: State<'_, AppState>, increment_id: i64) -> AppResult<Vec<EpicListRow>> {
-    let naming = load_sprint_naming(&state);
     let bundle = load(&state, increment_id)?;
-    let today = Utc::now().date_naive();
-    let inc = &bundle.increment;
-    let sprints = increment_sprints(inc, bundle.sprints, &bundle.increment_sprint_ids, &naming);
-
-    let mut rows: Vec<EpicListRow> = bundle
-        .epics
-        .iter()
-        .map(|e| epic_row(e, &bundle.issues, &sprints, inc, today))
-        .collect();
-    rows.sort_by(|a, b| b.breakdown.total_sp.partial_cmp(&a.breakdown.total_sp).unwrap());
-    Ok(rows)
+    let sprints = bundle_sprints(&state, &bundle);
+    let scope = increment_scope(&bundle.increment, &bundle.epics, &bundle.issues);
+    let Outlook { delivery, .. } = outlook(&bundle, &sprints, &scope, Utc::now());
+    Ok(epic_rows(&bundle.epics, &bundle.issues, &delivery))
 }
 
 #[tauri::command]
@@ -156,14 +212,16 @@ pub fn get_epic_detail(
     increment_id: i64,
     epic_key: String,
 ) -> AppResult<EpicDetail> {
-    let naming = load_sprint_naming(&state);
     let bundle = load(&state, increment_id)?;
+    let increment_sprints = bundle_sprints(&state, &bundle);
     let epic = bundle
         .epics
         .iter()
         .find(|e| e.key == epic_key)
         .cloned()
         .ok_or_else(|| AppError::Config(format!("Epic {epic_key} not found in this increment")))?;
+    let scope = increment_scope(&bundle.increment, &bundle.epics, &bundle.issues);
+    let Outlook { mut delivery, .. } = outlook(&bundle, &increment_sprints, &scope, Utc::now());
 
     let mut children = epic_issues(&bundle.issues, &epic_key);
     children.sort_by(|a, b| a.key.cmp(&b.key));
@@ -172,26 +230,20 @@ pub fn get_epic_detail(
     let (descoped, issues): (Vec<Issue>, Vec<Issue>) =
         children.into_iter().partition(|i| i.descoped);
 
-    let today = Utc::now().date_naive();
-    let start = epic.start_date.unwrap_or(bundle.increment.start_date);
-    let end = epic.end_date.unwrap_or(bundle.increment.end_date);
-    let expected = expected_progress(start, end, today);
-
     let referenced: std::collections::HashSet<i64> = issues
         .iter()
         .flat_map(|i| i.sprints.iter().map(|l| l.sprint_id))
         .collect();
     let sprints: Vec<Sprint> = sorted_sprints(
-        increment_sprints(&bundle.increment, bundle.sprints, &bundle.increment_sprint_ids, &naming)
+        increment_sprints
             .into_iter()
             .filter(|s| referenced.contains(&s.id))
             .collect(),
     );
 
     Ok(EpicDetail {
-        at_risk: b.progress < 1.0 && (expected - b.progress) > timeline::AT_RISK_LAG,
+        delivery: delivery.remove(&epic_key),
         status_note,
-        expected_progress: expected,
         breakdown: b,
         epic,
         issues,
@@ -205,9 +257,8 @@ pub fn get_sprints(
     state: State<'_, AppState>,
     increment_id: i64,
 ) -> AppResult<Vec<SprintCompletionPoint>> {
-    let naming = load_sprint_naming(&state);
     let bundle = load(&state, increment_id)?;
-    let sprints = increment_sprints(&bundle.increment, bundle.sprints, &bundle.increment_sprint_ids, &naming);
+    let sprints = bundle_sprints(&state, &bundle);
     Ok(timeline::sprint_completion(&sprints, &bundle.issues))
 }
 
@@ -260,16 +311,10 @@ pub fn get_sprint_detail(
 
 #[tauri::command]
 pub fn get_spillover(state: State<'_, AppState>, increment_id: i64) -> AppResult<SpilloverReport> {
-    let naming = load_sprint_naming(&state);
     let bundle = load(&state, increment_id)?;
     // Per-sprint stats cover the increment's sprints; spilled issues still
     // name every sprint they spilled from.
-    let in_increment = increment_sprints(
-        &bundle.increment,
-        bundle.sprints.clone(),
-        &bundle.increment_sprint_ids,
-        &naming,
-    );
+    let in_increment = bundle_sprints(&state, &bundle);
     Ok(spillover::report(&bundle.epics, &bundle.issues, &bundle.sprints, &in_increment))
 }
 
@@ -285,51 +330,75 @@ pub fn get_scope_change(state: State<'_, AppState>, increment_id: i64) -> AppRes
         .map(|base| scope::scope_change(&bundle.increment, base, &current)))
 }
 
+/// Blocked work and work in progress for longer than a sprint.
+#[tauri::command]
+pub fn get_flow(state: State<'_, AppState>, increment_id: i64) -> AppResult<FlowReport> {
+    let bundle = load(&state, increment_id)?;
+    let sprints = bundle_sprints(&state, &bundle);
+    Ok(flow::report(
+        &bundle.epics,
+        &bundle.issues,
+        forecast::cadence_days(&sprints),
+        Utc::now(),
+    ))
+}
+
+/// What changed over the last `days` days.
+#[tauri::command]
+pub fn get_changes(state: State<'_, AppState>, increment_id: i64, days: u32) -> AppResult<ChangeReport> {
+    let bundle = load(&state, increment_id)?;
+    let scope = increment_scope(&bundle.increment, &bundle.epics, &bundle.issues);
+    Ok(changes::report(
+        &bundle.epics,
+        &bundle.issues,
+        &scope,
+        &bundle.snapshots,
+        days.clamp(1, 90),
+        Utc::now(),
+    ))
+}
+
+/// Gaps in the Jira data and the configuration, with the issues behind them.
+#[tauri::command]
+pub fn get_health(state: State<'_, AppState>, increment_id: i64) -> AppResult<HealthReport> {
+    let (mapping, boards) = {
+        let conn = state.db.lock().unwrap();
+        let mapping: Option<FieldMapping> = super::load_json_setting(&conn, super::KEY_FIELD_MAPPING)?;
+        let boards: Vec<BoardRef> = super::load_json_setting(&conn, super::KEY_BOARDS)?.unwrap_or_default();
+        (mapping, boards)
+    };
+    let bundle = load(&state, increment_id)?;
+    let setup = health::Setup {
+        story_points_mapped: mapping
+            .is_some_and(|m| m.story_points.is_some() || !m.story_points_fallbacks.is_empty()),
+        boards_selected: !boards.is_empty(),
+        has_baseline: bundle.baseline.is_some(),
+        increment_started: Utc::now().date_naive() >= bundle.increment.start_date,
+    };
+    Ok(health::report(
+        &bundle.increment,
+        &bundle.epics,
+        &bundle.issues,
+        &bundle.increment_sprint_ids,
+        &setup,
+        bundle.sync_warnings,
+    ))
+}
+
 // ---------------------------------------------------------------------------
 
-fn epic_row(
-    e: &Epic,
-    issues: &[Issue],
-    sprints: &[Sprint],
-    inc: &crate::domain::model::Increment,
-    today: chrono::NaiveDate,
-) -> EpicListRow {
+fn epic_row(e: &Epic, issues: &[Issue], delivery: &HashMap<String, EpicDelivery>) -> EpicListRow {
     let children = epic_issues(issues, &e.key);
-    let b = epic_breakdown(e, &children);
-    let start = e.start_date.unwrap_or(inc.start_date);
-    let end = e.end_date.unwrap_or(inc.end_date);
-    let expected = expected_progress(start, end, today);
-
-    let spill_count = children
-        .iter()
-        .filter(|i| i.in_scope() && i.spill_count >= 1)
-        .count() as u32;
-
-    // "S1 – S4" style span across the epic's child issues.
-    let mut touched: Vec<&Sprint> = sprints
-        .iter()
-        .filter(|s| {
-            children
-                .iter()
-                .any(|i| i.sprints.iter().any(|l| l.sprint_id == s.id))
-        })
-        .collect();
-    touched.sort_by_key(|s| s.start_date);
-    let sprint_span = match (touched.first(), touched.last()) {
-        (Some(f), Some(l)) if f.id != l.id => Some(format!("{} – {}", f.name, l.name)),
-        (Some(f), _) => Some(f.name.clone()),
-        _ => None,
-    };
-
     EpicListRow {
         epic: e.clone(),
+        breakdown: epic_breakdown(e, &children),
+        delivery: delivery.get(&e.key).cloned(),
+        spill_count: children
+            .iter()
+            .filter(|i| i.in_scope() && i.spill_count >= 1)
+            .count() as u32,
+        blocked_count: delivery::blocked_count(&children, &e.key),
         status_note: epic_status_note(e, &children),
-        at_risk: b.progress < 1.0 && (expected - b.progress) > timeline::AT_RISK_LAG,
-        pace: b.progress - expected,
-        expected_progress: expected,
-        breakdown: b,
-        spill_count,
-        sprint_span,
     }
 }
 

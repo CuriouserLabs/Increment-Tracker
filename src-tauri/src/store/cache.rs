@@ -181,6 +181,7 @@ pub fn save_sync_result(
     sprints: &[Sprint],
     increment_sprint_ids: &[i64],
     new_baseline: Option<&Baseline>,
+    warnings: &[String],
 ) -> AppResult<()> {
     let tx = conn.transaction()?;
 
@@ -203,10 +204,11 @@ pub fn save_sync_result(
     for e in epics {
         tx.execute(
             "INSERT INTO epics(key, increment_id, name, owner, sp, start_date, end_date, status_category, carried_from,
-                resolved_at, removed_from_plan)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0)
+                resolved_at, rank, removed_from_plan)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0)
              ON CONFLICT(increment_id, key) DO UPDATE SET name=?3, owner=?4, sp=?5,
-               start_date=?6, end_date=?7, status_category=?8, carried_from=?9, resolved_at=?10, removed_from_plan=0",
+               start_date=?6, end_date=?7, status_category=?8, carried_from=?9, resolved_at=?10, rank=?11,
+               removed_from_plan=0",
             params![
                 e.key,
                 increment_id,
@@ -218,6 +220,7 @@ pub fn save_sync_result(
                 e.status_category.as_str(),
                 e.carried_from,
                 e.resolved_at.map(|d| d.to_rfc3339()),
+                e.rank,
             ],
         )?;
     }
@@ -310,9 +313,9 @@ pub fn save_sync_result(
         params![increment_id, now, b.done_sp, b.total_sp, b.in_progress_sp],
     )?;
     tx.execute(
-        "INSERT INTO sync_state(increment_id, last_full_sync) VALUES (?1, ?2)
-         ON CONFLICT(increment_id) DO UPDATE SET last_full_sync = ?2",
-        params![increment_id, now],
+        "INSERT INTO sync_state(increment_id, last_full_sync, warnings) VALUES (?1, ?2, ?3)
+         ON CONFLICT(increment_id) DO UPDATE SET last_full_sync = ?2, warnings = ?3",
+        params![increment_id, now, serde_json::to_string(warnings)?],
     )?;
 
     tx.commit()?;
@@ -335,6 +338,8 @@ pub struct IncrementBundle {
     pub snapshots: Vec<Snapshot>,
     pub baseline: Option<Baseline>,
     pub last_synced: Option<DateTime<Utc>>,
+    /// Warnings the last sync reported (dropped issues, missing history…).
+    pub sync_warnings: Vec<String>,
 }
 
 pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementBundle> {
@@ -342,7 +347,7 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
 
     let mut stmt = conn.prepare(
         "SELECT key, name, owner, sp, start_date, end_date, status_category, carried_from, removed_from_plan,
-                resolved_at
+                resolved_at, rank
          FROM epics WHERE increment_id = ?1",
     )?;
     let epics: Vec<Epic> = stmt
@@ -358,6 +363,7 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
                 resolved_at: row.get::<_, Option<String>>(9)?.map(parse_dt_col),
                 carried_from: row.get(7)?,
                 removed_from_plan: row.get::<_, i64>(8)? != 0,
+                rank: row.get(10)?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -492,14 +498,17 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
         })?
         .collect::<Result<_, _>>()?;
 
-    let last_synced: Option<DateTime<Utc>> = {
+    let (last_synced, sync_warnings) = {
         let mut stmt =
-            conn.prepare("SELECT last_full_sync FROM sync_state WHERE increment_id = ?1")?;
+            conn.prepare("SELECT last_full_sync, warnings FROM sync_state WHERE increment_id = ?1")?;
         let mut rows = stmt.query([increment_id])?;
-        rows.next()?
-            .map(|row| row.get::<_, String>(0))
-            .transpose()?
-            .map(parse_dt_col)
+        match rows.next()? {
+            Some(row) => (
+                Some(parse_dt_col(row.get::<_, String>(0)?)),
+                serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default(),
+            ),
+            None => (None, Vec::new()),
+        }
     };
 
     Ok(IncrementBundle {
@@ -511,6 +520,7 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
         increment_sprint_ids,
         snapshots,
         last_synced,
+        sync_warnings,
     })
 }
 
@@ -554,7 +564,9 @@ mod tests {
         .unwrap();
         assert!(inc.is_active, "first increment should auto-activate");
 
-        let epics = vec![epic("E-1", "Epic One")];
+        let mut ranked = epic("E-1", "Epic One");
+        ranked.rank = Some(3);
+        let epics = vec![ranked];
         let mut i = issue("A-1", "E-1", 5.0, InProgress);
         i.sprints = vec![IssueSprint {
             sprint_id: 1,
@@ -570,9 +582,12 @@ mod tests {
         i.spill_count = 1;
         let sprints = vec![sprint(1, "S1", SprintState::Closed, dt(2026, 1, 5), dt(2026, 1, 19))];
 
-        save_sync_result(&mut conn, inc.id, &epics, &[i], &sprints, &[], None).unwrap();
+        let warnings = vec!["2 issue(s) were skipped".to_string()];
+        save_sync_result(&mut conn, inc.id, &epics, &[i], &sprints, &[], None, &warnings).unwrap();
 
         let bundle = load_bundle(&conn, inc.id).unwrap();
+        assert_eq!(bundle.epics[0].rank, Some(3));
+        assert_eq!(bundle.sync_warnings, warnings);
         assert_eq!(bundle.epics.len(), 1);
         assert_eq!(bundle.issues.len(), 1);
         assert_eq!(bundle.sprints.len(), 1);
@@ -585,7 +600,7 @@ mod tests {
         assert_eq!(loaded.sprints[0].done_at_close, Some(false));
 
         // Second sync without the epic keeps it, badged removed-from-plan.
-        save_sync_result(&mut conn, inc.id, &[], &[], &[], &[], None).unwrap();
+        save_sync_result(&mut conn, inc.id, &[], &[], &[], &[], None, &[]).unwrap();
         let bundle = load_bundle(&conn, inc.id).unwrap();
         assert_eq!(bundle.epics.len(), 1);
         assert!(bundle.epics[0].removed_from_plan);
@@ -616,7 +631,7 @@ mod tests {
             let (inc24, inc25) = two_increments(&conn);
             let order = if inc25_first { [inc25.id, inc24.id] } else { [inc24.id, inc25.id] };
             for id in order {
-                save_sync_result(&mut conn, id, &[shared.clone()], &[child.clone()], &[], &[], None).unwrap();
+                save_sync_result(&mut conn, id, &[shared.clone()], &[child.clone()], &[], &[], None, &[]).unwrap();
             }
             for id in [inc24.id, inc25.id] {
                 let b = load_bundle(&conn, id).unwrap();
@@ -630,10 +645,10 @@ mod tests {
     fn issue_reparented_into_another_increment_does_not_abort_sync() {
         let mut conn = open_in_memory().unwrap();
         let (inc24, inc25) = two_increments(&conn);
-        save_sync_result(&mut conn, inc24.id, &[epic("E-1", "Old")], &[issue("A-1", "E-1", 3.0, New)], &[], &[], None)
+        save_sync_result(&mut conn, inc24.id, &[epic("E-1", "Old")], &[issue("A-1", "E-1", 3.0, New)], &[], &[], None, &[])
             .unwrap();
         // A-1 is moved under E-2 (Increment 25) in Jira; Increment 24 is not re-synced.
-        save_sync_result(&mut conn, inc25.id, &[epic("E-2", "New")], &[issue("A-1", "E-2", 3.0, New)], &[], &[], None)
+        save_sync_result(&mut conn, inc25.id, &[epic("E-2", "New")], &[issue("A-1", "E-2", 3.0, New)], &[], &[], None, &[])
             .unwrap();
         assert_eq!(load_bundle(&conn, inc25.id).unwrap().issues[0].epic_key, "E-2");
         assert_eq!(load_bundle(&conn, inc24.id).unwrap().issues[0].epic_key, "E-1");
@@ -645,9 +660,9 @@ mod tests {
         let inc = upsert_increment(&conn, None, "Increment 25", "x", date(2026, 1, 5), date(2026, 3, 27)).unwrap();
         let epics = [epic("E-1", "Stays"), epic("E-2", "Leaves the JQL")];
         let issues = [issue("A-1", "E-1", 5.0, Done), issue("A-2", "E-2", 8.0, Done)];
-        save_sync_result(&mut conn, inc.id, &epics, &issues, &[], &[], None).unwrap();
+        save_sync_result(&mut conn, inc.id, &epics, &issues, &[], &[], None, &[]).unwrap();
         // E-2 no longer matches the JQL; the sync still fetches its children.
-        save_sync_result(&mut conn, inc.id, &epics[..1], &issues, &[], &[], None).unwrap();
+        save_sync_result(&mut conn, inc.id, &epics[..1], &issues, &[], &[], None, &[]).unwrap();
 
         let b = load_bundle(&conn, inc.id).unwrap();
         let e2 = b.epics.iter().find(|e| e.key == "E-2").unwrap();
@@ -663,7 +678,7 @@ mod tests {
         let inc = upsert_increment(&conn, None, "Increment 25", "x", date(2026, 1, 5), date(2026, 3, 27)).unwrap();
         let mut a = issue("A-1", "E-1", 5.0, InProgress);
         a.status_events = vec![StatusEvent { at: dt(2026, 1, 10), from: New, to: InProgress }];
-        save_sync_result(&mut conn, inc.id, &[epic("E-1", "Epic")], &[a.clone(), a], &[], &[], None).unwrap();
+        save_sync_result(&mut conn, inc.id, &[epic("E-1", "Epic")], &[a.clone(), a], &[], &[], None, &[]).unwrap();
         let b = load_bundle(&conn, inc.id).unwrap();
         assert_eq!(b.issues.len(), 1);
         assert_eq!(b.issues[0].status_events.len(), 1);
@@ -684,7 +699,7 @@ mod tests {
         let mut bug = issue("A-2", "E-1", 3.0, InProgress);
         bug.issue_type = "Bug".into();
 
-        save_sync_result(&mut conn, inc.id, &[carried, childless], &[earlier, bug], &[], &[], None).unwrap();
+        save_sync_result(&mut conn, inc.id, &[carried, childless], &[earlier, bug], &[], &[], None, &[]).unwrap();
         let b = load_bundle(&conn, inc.id).unwrap();
         let snap = b.snapshots.last().unwrap();
         assert_eq!(snap.scope_sp, 11.0, "A-2's 3 SP + the childless epic's 8; A-1 shipped last increment");
@@ -703,7 +718,7 @@ mod tests {
         s.complete_date = Some(dt(2026, 1, 19));
         let mut i = issue("A-1", "E-1", 5.0, Done);
         i.sprints = vec![IssueSprint { sprint_id: 1, was_committed: true, added_mid_sprint: false, done_at_close: Some(true) }];
-        save_sync_result(&mut conn, inc.id, &[epic("E-1", "Epic")], &[i], &[s], &[], None).unwrap();
+        save_sync_result(&mut conn, inc.id, &[epic("E-1", "Epic")], &[i], &[s], &[], None, &[]).unwrap();
         let b = load_bundle(&conn, inc.id).unwrap();
         assert_eq!(b.sprints[0].complete_date, Some(dt(2026, 1, 19)));
         assert_eq!(b.sprints[0].closed_at(), Some(dt(2026, 1, 19)));
@@ -719,7 +734,7 @@ mod tests {
         let mut bug = issue("B-1", "", 2.0, New);
         bug.origin = WorkOrigin::NoEpic;
         bug.sprints = vec![IssueSprint { sprint_id: 1, was_committed: false, added_mid_sprint: true, done_at_close: Some(false) }];
-        save_sync_result(&mut conn, inc.id, &[epic("E-1", "Epic")], &[bug], &[s1, s2], &[1, 2], None).unwrap();
+        save_sync_result(&mut conn, inc.id, &[epic("E-1", "Epic")], &[bug], &[s1, s2], &[1, 2], None, &[]).unwrap();
 
         let b = load_bundle(&conn, inc.id).unwrap();
         assert_eq!(b.increment_sprint_ids, vec![1, 2]);
@@ -738,9 +753,9 @@ mod tests {
             taken_at: dt(2026, 1, 5),
             items: vec![BaselineItem { key: "A-1".into(), epic_key: "E-1".into(), summary: "s".into(), sp: 3.0 }],
         };
-        save_sync_result(&mut conn, inc.id, &[], &[], &[], &[], Some(&baseline)).unwrap();
+        save_sync_result(&mut conn, inc.id, &[], &[], &[], &[], Some(&baseline), &[]).unwrap();
         // Later syncs leave it alone.
-        save_sync_result(&mut conn, inc.id, &[], &[], &[], &[], None).unwrap();
+        save_sync_result(&mut conn, inc.id, &[], &[], &[], &[], None, &[]).unwrap();
         let loaded = load_bundle(&conn, inc.id).unwrap().baseline.expect("frozen");
         assert_eq!(loaded.items, baseline.items);
         assert_eq!(loaded.taken_at, baseline.taken_at);

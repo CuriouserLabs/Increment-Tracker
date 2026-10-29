@@ -18,6 +18,12 @@
   --bad: #f06262;
   --bad-soft: rgba(240, 98, 98, 0.15);
   --inprogress: #6f9bff;
+  /* Categorical series (validated for CVD separation on --bg-raised).
+     Never reused for status. */
+  --series-1: #3987e5;
+  --series-1-soft: rgba(57, 135, 229, 0.35);
+  --series-2: #d95926;
+  --series-3: #9085e9;
   --radius: 10px;
   --sidebar-w: 200px;
   font-size: 14px;
@@ -134,10 +140,10 @@ button { font: inherit; }
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 14px 16px;
-  cursor: pointer;
 }
-.kpi:hover { background: var(--bg-hover); }
-.kpi .label { color: var(--text-dim); font-size: 12px; margin-bottom: 6px; }
+.kpi.clickable { cursor: pointer; }
+.kpi.clickable:hover { background: var(--bg-hover); }
+.kpi .label { color: var(--text-dim); font-size: 12px; margin-bottom: 6px; display: flex; align-items: center; gap: 4px; }
 .kpi .value { font-size: 22px; font-weight: 700; }
 .kpi .sub { color: var(--text-faint); font-size: 12px; margin-top: 4px; }
 .kpi.good .value { color: var(--good); }
@@ -233,9 +239,11 @@ button { font: inherit; }
 .gantt { display: flex; flex-direction: column; }
 .gantt-header { display: flex; border-bottom: 1px solid var(--border); }
 .gantt-label-col { width: 230px; flex-shrink: 0; padding: 6px 8px; }
-.gantt-track-col { flex: 1; position: relative; display: flex; }
+.gantt-track-col { flex: 1; position: relative; min-height: 28px; }
 .gantt-sprint-col {
-  flex: 1;
+  position: absolute;
+  top: 0;
+  bottom: 0;
   border-left: 1px dashed var(--border);
   font-size: 11px;
   color: var(--text-faint);
@@ -293,6 +301,59 @@ button { font: inherit; }
 .insight.info { border-left: 3px solid var(--accent); }
 .insight .title { font-weight: 600; font-size: 13px; }
 .insight .detail { color: var(--text-dim); font-size: 12.5px; margin-top: 2px; }
+.insight.clickable { cursor: pointer; align-items: center; }
+.insight.clickable:hover { background: var(--bg-hover); }
+
+/* -------------------------------------------------------------- delivery */
+
+.delivery {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.delivery.off_track { background: var(--bad-soft); color: var(--bad); }
+.delivery.at_risk { background: var(--warn-soft); color: var(--warn); }
+.delivery.on_track { background: var(--bg-hover); color: var(--text-dim); }
+.delivery.done { background: var(--good-soft); color: var(--good); }
+
+.board-group { margin-bottom: 14px; }
+.board-group > summary { cursor: pointer; list-style-position: inside; }
+.group-title { display: inline-block; font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.5px; margin: 4px 0 6px; }
+.group-title.off_track { color: var(--bad); }
+.group-title.at_risk { color: var(--warn); }
+.group-title.on_track { color: var(--text-dim); }
+.group-title.done { color: var(--good); }
+.epic-cell { display: flex; flex-direction: column; gap: 2px; }
+
+/* ------------------------------------------------------------ tabs, hints */
+
+.tabs { display: inline-flex; gap: 2px; padding: 3px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+.tab { background: none; border: 0; color: var(--text-dim); padding: 5px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.tab:hover { color: var(--text); }
+.tab.active { background: var(--bg-hover); color: var(--text); font-weight: 600; }
+
+.hint { color: var(--text-faint); font-size: 12px; cursor: help; margin-left: 4px; text-transform: none; letter-spacing: 0; }
+.hint:hover { color: var(--text); }
+
+.card.clickable { cursor: pointer; }
+.card.clickable:hover { background: var(--bg-hover); }
+
+.facts { margin: 0; display: grid; gap: 8px; }
+.facts > div { display: grid; grid-template-columns: 130px 1fr; gap: 10px; font-size: 13px; }
+.facts dt { color: var(--text-faint); }
+.facts dd { margin: 0; color: var(--text); }
+
+.age.ageing { color: var(--warn); font-weight: 600; }
+.clickable-row { cursor: pointer; }
+.clickable-row:hover { color: var(--text); background: var(--bg-hover); }
+.warnings { margin: 0; padding-left: 18px; color: var(--text-dim); font-size: 13px; line-height: 1.6; }
+.health-check { display: flex; gap: 12px; align-items: flex-start; }
+.health-check .actions { margin-left: auto; display: flex; gap: 8px; flex-shrink: 0; }
 
 /* ---------------------------------------------------------------- misc */
 

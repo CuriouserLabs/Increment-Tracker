@@ -108,6 +108,9 @@ pub struct Epic {
     pub carried_from: Option<String>,
     /// Epic no longer matches the increment JQL but is kept visible.
     pub removed_from_plan: bool,
+    /// Position in Jira's rank order (1 = top priority); `None` when the
+    /// increment query sets its own order or Jira has no Rank field.
+    pub rank: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -388,6 +391,7 @@ pub mod test_support {
             resolved_at: None,
             carried_from: None,
             removed_from_plan: false,
+            rank: None,
         }
     }
 }

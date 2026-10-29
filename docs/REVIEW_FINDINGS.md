@@ -349,6 +349,22 @@ Jira's Sprint Report.
 
 ### Step 4: PO-focused dashboard redesign
 
+**Status: done.** One delivery status per epic (Done / On track / At risk / Off track)
+now drives the board, the Epics table, the timeline, epic detail and the insights.
+Limits:
+
+- The forecast needs two closed sprints of the increment and uses only this increment's
+  throughput. Before that, epic status falls back to progress against elapsed time.
+- Epic finish dates assume the team works epics one after another in Jira rank order.
+  Ranks arrive with the next sync; until then epics are ordered most-progressed first.
+- The burn-up's forecast band is drawn only when progress is measured in story points.
+- *What changed* is rebuilt from issue history, so it can't show epics that newly became
+  at risk, issues moved out of sprints, or existing issues re-linked into the plan.
+- Blockers come from the blocked statuses in Settings. Jira's *Flagged* field and
+  "is blocked by" links aren't fetched.
+- Say/Do has no previous-increment comparison yet. The likelihood bands (85% / 50%) and
+  the ageing threshold (one sprint) are constants, left for Step 5.
+
 - Home:
   - KPIs: **Progress · Forecast (P50/P85) · Scope change vs baseline · Unplanned share**.
   - Insights, with links to their evidence.

@@ -7,9 +7,10 @@ import { useNavigate, useParams } from "react-router-dom";
 import { useEpicDetail, useSettings } from "@/api/queries";
 import type { Issue } from "@/api/types";
 import { Badge } from "@/components/Badge";
+import { DeliveryChip, deliveryTitle, finishLabel } from "@/components/DeliveryChip";
 import { IssueTable } from "@/components/IssueTable";
 import { BreakdownBar, breakdownExplanation } from "@/components/ProgressBar";
-import { fmtDateLong, fmtPct, fmtSp } from "@/lib/format";
+import { fmtAmount, fmtDate, fmtDateLong, fmtSp } from "@/lib/format";
 import { openInJira } from "@/lib/jira";
 import { useUiStore } from "@/store/ui";
 
@@ -75,7 +76,9 @@ export function EpicDetailPage() {
               <span className="faint">
                 {fmtDateLong(data.epic.startDate)} → {fmtDateLong(data.epic.endDate)}
               </span>
-              {data.atRisk && <Badge kind="risk" />}
+              {data.delivery && (
+                <DeliveryChip status={data.delivery.status} title={deliveryTitle(data.delivery)} />
+              )}
               {data.epic.carriedFrom && (
                 <Badge kind="carried" title={`carried from ${data.epic.carriedFrom}`} />
               )}
@@ -89,8 +92,13 @@ export function EpicDetailPage() {
         </div>
         <div className="mt">
           <BreakdownBar b={data.breakdown} />
-          <div className="faint" style={{ marginTop: 6 }}>
-            expected {fmtPct(data.expectedProgress)} by today ·{" "}
+          {data.delivery && data.delivery.status !== "done" && (
+            <div className="faint" style={{ marginTop: 6 }}>
+              {fmtAmount(data.delivery.remaining, data.delivery.basis)} left · forecast finish{" "}
+              {finishLabel(data.delivery)} · due {fmtDate(data.delivery.target)} · {data.delivery.reason}
+            </div>
+          )}
+          <div className="faint" style={{ marginTop: 2 }}>
             {fmtSp(data.breakdown.blockedSp)} SP blocked ·{" "}
             {data.breakdown.unestimatedCount} unestimated issue(s)
           </div>

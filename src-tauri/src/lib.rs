@@ -64,6 +64,9 @@ pub fn run() {
             commands::queries::get_sprint_detail,
             commands::queries::get_spillover,
             commands::queries::get_scope_change,
+            commands::queries::get_flow,
+            commands::queries::get_changes,
+            commands::queries::get_health,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Increment Tracker");

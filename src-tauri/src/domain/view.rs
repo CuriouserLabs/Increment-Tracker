@@ -5,6 +5,8 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::delivery::{DeliveryStatus, EpicDelivery};
+use super::forecast::Forecast;
 use super::model::{Epic, Increment, Issue, Sprint, SprintState};
 use super::progress::{ProgressBasis, ProgressBreakdown};
 
@@ -21,11 +23,6 @@ pub struct Kpis {
     pub total_sp: f64,
     pub in_progress_sp: f64,
     pub blocked_sp: f64,
-    pub expected_progress: f64,
-    /// progress − expected_progress (negative = behind plan).
-    pub variance: f64,
-    pub carried_forward_sp: f64,
-    pub chronic_spill_count: u32,
     /// Scope at increment start; `None` until the baseline is frozen (first
     /// sync on or after the start date). The scope fields below are 0 then.
     pub baseline_sp: Option<f64>,
@@ -36,6 +33,13 @@ pub struct Kpis {
     pub descoped_sp: f64,
     pub unestimated_count: u32,
     pub imputed_ratio: f64,
+    /// Share of the work in the increment's started sprints that came from
+    /// outside the plan, on `basis`.
+    pub unplanned_share: f64,
+    pub unplanned_sp: f64,
+    pub unplanned_count: u32,
+    pub sprint_work_sp: f64,
+    pub sprint_work_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -57,7 +61,8 @@ pub struct GanttRow {
     pub total_sp: f64,
     pub done_count: u32,
     pub total_count: u32,
-    pub at_risk: bool,
+    /// `None` for epics removed from the plan.
+    pub delivery: Option<DeliveryStatus>,
     pub carried_over: bool,
     pub removed_from_plan: bool,
     pub spill_sp: f64,
@@ -77,6 +82,11 @@ pub struct BurnupPoint {
     pub done_sp: Option<f64>,
     pub scope_sp: f64,
     pub ideal_sp: f64,
+    /// Forecast cone from now to the end (SP basis only): 85% of
+    /// simulations reach at least `low`, half reach `mid`, 15% `high`.
+    pub forecast_low: Option<f64>,
+    pub forecast_mid: Option<f64>,
+    pub forecast_high: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -100,6 +110,13 @@ pub struct SprintCompletionPoint {
     pub spilled_sp: f64,
     /// Sprint work from outside the increment plan (other epics, no epic).
     pub unplanned_sp: f64,
+    /// All sprint work by origin (planned + other epic + no epic = committed + added).
+    pub planned_sp: f64,
+    pub other_epic_sp: f64,
+    pub no_epic_sp: f64,
+    pub planned_count: u32,
+    pub other_epic_count: u32,
+    pub no_epic_count: u32,
     /// committed_done_sp / committed_sp.
     pub completion_rate: f64,
     pub spillover_rate: f64,
@@ -125,6 +142,8 @@ pub struct Insight {
     pub title: String,
     pub detail: String,
     pub sp_impact: f64,
+    /// In-app page with the evidence.
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -133,6 +152,11 @@ pub struct Insight {
 pub struct DashboardData {
     pub increment: Increment,
     pub kpis: Kpis,
+    /// `None` until two sprints of the increment have closed.
+    pub forecast: Option<Forecast>,
+    /// Planned epics in delivery order (Jira rank) — the delivery board.
+    pub epics: Vec<EpicListRow>,
+    /// Timeline rows.
     pub gantt: Vec<GanttRow>,
     pub burnup: Vec<BurnupPoint>,
     pub sprint_completion: Vec<SprintCompletionPoint>,
@@ -147,12 +171,10 @@ pub struct DashboardData {
 pub struct EpicListRow {
     pub epic: Epic,
     pub breakdown: ProgressBreakdown,
-    pub expected_progress: f64,
-    /// progress − expected (negative = behind).
-    pub pace: f64,
-    pub at_risk: bool,
+    /// `None` for epics removed from the plan.
+    pub delivery: Option<EpicDelivery>,
     pub spill_count: u32,
-    pub sprint_span: Option<String>,
+    pub blocked_count: u32,
     pub status_note: Option<String>,
 }
 
@@ -162,8 +184,7 @@ pub struct EpicListRow {
 pub struct EpicDetail {
     pub epic: Epic,
     pub breakdown: ProgressBreakdown,
-    pub expected_progress: f64,
-    pub at_risk: bool,
+    pub delivery: Option<EpicDelivery>,
     pub status_note: Option<String>,
     pub issues: Vec<Issue>,
     pub descoped: Vec<Issue>,

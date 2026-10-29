@@ -1,5 +1,7 @@
 // Formatting helpers — presentation only, no business math.
 
+import type { ProgressBasis } from "@/api/types";
+
 export function fmtSp(n: number): string {
   return Number.isInteger(n) ? n.toString() : n.toFixed(1);
 }
@@ -13,6 +15,13 @@ export function fmtSigned(n: number): string {
 
 export function fmtPct(p: number): string {
   return `${Math.round(p * 100)}%`;
+}
+
+/** An amount in the unit progress is measured in: "12 SP" or "12 items". */
+export function fmtAmount(n: number, basis: ProgressBasis): string {
+  if (basis === "story_points") return `${fmtSp(n)} SP`;
+  const items = Math.round(n);
+  return `${items} item${items === 1 ? "" : "s"}`;
 }
 
 /** "58% — 210/362 SP": always pair the percentage with its fraction. */

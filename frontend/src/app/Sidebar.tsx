@@ -4,7 +4,10 @@ const ITEMS = [
   { to: "/", glyph: "◧", label: "Home", end: true },
   { to: "/epics", glyph: "▤", label: "Epics" },
   { to: "/sprints", glyph: "▥", label: "Sprints" },
-  { to: "/spillover", glyph: "⮔", label: "Spillover" },
+  { to: "/scope", glyph: "⇅", label: "Scope" },
+  { to: "/blockers", glyph: "⛔", label: "Blockers" },
+  { to: "/changes", glyph: "◷", label: "What changed" },
+  { to: "/health", glyph: "✚", label: "Data health" },
   { to: "/settings", glyph: "⚙", label: "Settings" },
 ];
 

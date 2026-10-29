@@ -27,6 +27,12 @@ pub fn sprint_stats(sprint: &Sprint, issues: &[Issue]) -> SprintCompletionPoint 
         done_sp: 0.0,
         spilled_sp: 0.0,
         unplanned_sp: 0.0,
+        planned_sp: 0.0,
+        other_epic_sp: 0.0,
+        no_epic_sp: 0.0,
+        planned_count: 0,
+        other_epic_count: 0,
+        no_epic_count: 0,
         completion_rate: 0.0,
         spillover_rate: 0.0,
         committed_count: 0,
@@ -55,8 +61,19 @@ pub fn sprint_stats(sprint: &Sprint, issues: &[Issue]) -> SprintCompletionPoint 
                 p.added_done_sp += sp;
             }
         }
-        if issue.origin != WorkOrigin::Planned {
-            p.unplanned_sp += sp;
+        match issue.origin {
+            WorkOrigin::Planned => {
+                p.planned_sp += sp;
+                p.planned_count += 1;
+            }
+            WorkOrigin::OtherEpic => {
+                p.other_epic_sp += sp;
+                p.other_epic_count += 1;
+            }
+            WorkOrigin::NoEpic => {
+                p.no_epic_sp += sp;
+                p.no_epic_count += 1;
+            }
         }
         if sprint.state == SprintState::Closed && link.done_at_close == Some(false) {
             p.spilled_sp += sp;
@@ -64,6 +81,7 @@ pub fn sprint_stats(sprint: &Sprint, issues: &[Issue]) -> SprintCompletionPoint 
         }
     }
     p.done_sp = p.committed_done_sp + p.added_done_sp;
+    p.unplanned_sp = p.other_epic_sp + p.no_epic_sp;
 
     if p.committed_sp > 0.0 {
         p.completion_rate = p.committed_done_sp / p.committed_sp;
@@ -189,6 +207,8 @@ mod tests {
         assert_eq!(stats.done_sp, 13.0); // 5 committed + 8 added
         assert_eq!(stats.spilled_sp, 5.0); // committed 3 + added bug 2
         assert_eq!(stats.unplanned_sp, 2.0);
+        assert_eq!((stats.planned_sp, stats.planned_count), (16.0, 3));
+        assert_eq!(stats.no_epic_sp + stats.other_epic_sp, 2.0);
         // Rates use the commitment denominator only.
         assert!((stats.completion_rate - 5.0 / 8.0).abs() < 1e-9);
         assert!((stats.spillover_rate - 3.0 / 8.0).abs() < 1e-9);

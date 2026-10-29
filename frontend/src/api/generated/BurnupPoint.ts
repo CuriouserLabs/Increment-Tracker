@@ -4,4 +4,9 @@ export type BurnupPoint = { label: string, date: string,
 /**
  * `None` for points in the future (the increment end).
  */
-doneSp: number | null, scopeSp: number, idealSp: number, };
+doneSp: number | null, scopeSp: number, idealSp: number, 
+/**
+ * Forecast cone from now to the end (SP basis only): 85% of
+ * simulations reach at least `low`, half reach `mid`, 15% `high`.
+ */
+forecastLow: number | null, forecastMid: number | null, forecastHigh: number | null, };

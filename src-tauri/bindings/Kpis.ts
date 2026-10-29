@@ -5,11 +5,7 @@ export type Kpis = {
 /**
  * Share of the increment's scope done, on `basis`.
  */
-progress: number, basis: ProgressBasis, doneCount: number, totalCount: number, doneSp: number, totalSp: number, inProgressSp: number, blockedSp: number, expectedProgress: number, 
-/**
- * progress − expected_progress (negative = behind plan).
- */
-variance: number, carriedForwardSp: number, chronicSpillCount: number, 
+progress: number, basis: ProgressBasis, doneCount: number, totalCount: number, doneSp: number, totalSp: number, inProgressSp: number, blockedSp: number, 
 /**
  * Scope at increment start; `None` until the baseline is frozen (first
  * sync on or after the start date). The scope fields below are 0 then.
@@ -18,4 +14,9 @@ baselineSp: number | null, scopeAddedSp: number, scopeRemovedSp: number,
 /**
  * Net re-estimation of baseline items (negative = shrunk).
  */
-scopeReestimatedSp: number, descopedSp: number, unestimatedCount: number, imputedRatio: number, };
+scopeReestimatedSp: number, descopedSp: number, unestimatedCount: number, imputedRatio: number, 
+/**
+ * Share of the work in the increment's started sprints that came from
+ * outside the plan, on `basis`.
+ */
+unplannedShare: number, unplannedSp: number, unplannedCount: number, sprintWorkSp: number, sprintWorkCount: number, };

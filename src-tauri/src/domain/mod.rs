@@ -2,6 +2,11 @@
 //! is unit-testable with plain values. All progress / spillover / insight
 //! math lives here and nowhere else; the frontend never re-derives a number.
 
+pub mod changes;
+pub mod delivery;
+pub mod flow;
+pub mod forecast;
+pub mod health;
 pub mod insights;
 pub mod mapper;
 pub mod model;

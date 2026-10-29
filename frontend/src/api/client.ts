@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   BoardRef,
+  ChangeReport,
   ConnectionTestResult,
   ConnectionView,
   DashboardData,
@@ -10,6 +11,8 @@ import type {
   EpicDetail,
   EpicListRow,
   FieldMapping,
+  FlowReport,
+  HealthReport,
   Increment,
   IncrementInput,
   JqlValidation,
@@ -77,4 +80,8 @@ export const api = {
     invoke<SpilloverReport>("get_spillover", { incrementId }),
   getScopeChange: (incrementId: number) =>
     invoke<ScopeChange | null>("get_scope_change", { incrementId }),
+  getFlow: (incrementId: number) => invoke<FlowReport>("get_flow", { incrementId }),
+  getChanges: (incrementId: number, days: number) =>
+    invoke<ChangeReport>("get_changes", { incrementId, days }),
+  getHealth: (incrementId: number) => invoke<HealthReport>("get_health", { incrementId }),
 };

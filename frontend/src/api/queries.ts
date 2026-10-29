@@ -20,6 +20,9 @@ export const keys = {
   sprint: (inc: number, id: number) => ["sprint", inc, id] as const,
   spillover: (inc: number) => ["spillover", inc] as const,
   scope: (inc: number) => ["scope", inc] as const,
+  flow: (inc: number) => ["flow", inc] as const,
+  changes: (inc: number, days: number) => ["changes", inc, days] as const,
+  health: (inc: number) => ["health", inc] as const,
   boards: ["boards"] as const,
 };
 
@@ -79,6 +82,30 @@ export function useScopeChange(incrementId: number | null) {
   return useQuery({
     queryKey: keys.scope(incrementId ?? -1),
     queryFn: () => api.getScopeChange(incrementId!),
+    enabled: incrementId != null,
+  });
+}
+
+export function useFlow(incrementId: number | null) {
+  return useQuery({
+    queryKey: keys.flow(incrementId ?? -1),
+    queryFn: () => api.getFlow(incrementId!),
+    enabled: incrementId != null,
+  });
+}
+
+export function useChanges(incrementId: number | null, days: number) {
+  return useQuery({
+    queryKey: keys.changes(incrementId ?? -1, days),
+    queryFn: () => api.getChanges(incrementId!, days),
+    enabled: incrementId != null,
+  });
+}
+
+export function useHealth(incrementId: number | null) {
+  return useQuery({
+    queryKey: keys.health(incrementId ?? -1),
+    queryFn: () => api.getHealth(incrementId!),
     enabled: incrementId != null,
   });
 }

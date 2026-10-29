@@ -27,6 +27,10 @@ spilledSp: number,
  */
 unplannedSp: number, 
 /**
+ * All sprint work by origin (planned + other epic + no epic = committed + added).
+ */
+plannedSp: number, otherEpicSp: number, noEpicSp: number, plannedCount: number, otherEpicCount: number, noEpicCount: number, 
+/**
  * committed_done_sp / committed_sp.
  */
 completionRate: number, spilloverRate: number, committedCount: number, spilledCount: number, };

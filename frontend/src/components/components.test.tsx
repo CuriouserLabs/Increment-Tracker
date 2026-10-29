@@ -3,8 +3,9 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import type { ProgressBreakdown } from "@/api/types";
+import type { EpicDelivery, ProgressBreakdown } from "@/api/types";
 import { Badge } from "./Badge";
+import { DeliveryChip, finishLabel } from "./DeliveryChip";
 import { BreakdownBar, ProgressBar } from "./ProgressBar";
 
 const breakdown = (patch: Partial<ProgressBreakdown>): ProgressBreakdown => ({
@@ -70,5 +71,32 @@ describe("BreakdownBar", () => {
     render(<BreakdownBar b={b} />);
     expect(screen.getByText("75% — 3/4 items")).toBeTruthy();
     expect(screen.getByTitle(/Only 25% of items are estimated/)).toBeTruthy();
+  });
+});
+
+const delivery = (patch: Partial<EpicDelivery>): EpicDelivery => ({
+  status: "at_risk",
+  reason: "",
+  remaining: 8,
+  basis: "story_points",
+  target: "2026-03-27",
+  p50Finish: "2026-03-13",
+  p85Finish: "2026-04-10",
+  onTimeLikelihood: 0.6,
+  notStarted: false,
+  ...patch,
+});
+
+describe("DeliveryChip", () => {
+  it("names the status, not just colours it", () => {
+    render(<DeliveryChip status="off_track" />);
+    expect(screen.getByText(/Off track/)).toBeTruthy();
+  });
+
+  it("explains the forecast finish", () => {
+    expect(finishLabel(delivery({}))).toBe("Mar 13 (P85 Apr 10)");
+    expect(finishLabel(delivery({ onTimeLikelihood: null }))).toBe("no forecast yet");
+    expect(finishLabel(delivery({ p50Finish: null, p85Finish: null }))).toBe("beyond the horizon");
+    expect(finishLabel(delivery({ status: "done" }))).toBe("—");
   });
 });

@@ -35,6 +35,9 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     if version < 4 {
         conn.execute_batch(MIGRATE_V4)?;
     }
+    if version < 5 {
+        conn.execute_batch(MIGRATE_V5)?;
+    }
     Ok(())
 }
 
@@ -227,6 +230,16 @@ const MIGRATE_V4: &str = r#"
             COMMIT;
 "#;
 
+/// v5: epics' Jira rank (the PO's priority order) and the last sync's
+/// warnings, so the data-health view can show them after a restart.
+const MIGRATE_V5: &str = r#"
+            BEGIN;
+            ALTER TABLE epics ADD COLUMN rank INTEGER;
+            ALTER TABLE sync_state ADD COLUMN warnings TEXT NOT NULL DEFAULT '[]';
+            PRAGMA user_version = 5;
+            COMMIT;
+"#;
+
 pub fn get_setting(conn: &Connection, key: &str) -> AppResult<Option<String>> {
     let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
     let mut rows = stmt.query([key])?;
@@ -278,7 +291,7 @@ mod tests {
         assert_eq!(count("epics"), 0, "cache rebuilt on next sync");
         assert_eq!(count("sync_state"), 0, "increment shows as not yet synced");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
 
         // The same epic can now be cached for two increments.
         conn.execute_batch(

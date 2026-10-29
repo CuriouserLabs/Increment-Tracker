@@ -341,6 +341,7 @@ pub fn map_epic(
             .and_then(parse_jira_datetime),
         carried_from: carried_from(&versions, increment_name, earlier_increments),
         removed_from_plan: false,
+        rank: None,
     }
 }
 

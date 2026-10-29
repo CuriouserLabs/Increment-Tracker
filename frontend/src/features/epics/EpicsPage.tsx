@@ -1,5 +1,5 @@
-// Epics table: key · name · owner · SP progress · pace · sprint span ·
-// spill · badges. Filters as visible chips.
+// Epics table in Jira rank order: the delivery board's columns for every
+// epic (removed-from-plan ones last), plus spill. Filters as visible chips.
 
 import { useMemo } from "react";
 import { useNavigate } from "react-router-dom";
@@ -9,7 +9,7 @@ import type { EpicListRow } from "@/api/types";
 import { Badge } from "@/components/Badge";
 import { DataTable, type Column } from "@/components/DataTable";
 import { FilterChips } from "@/components/FilterChips";
-import { BreakdownBar } from "@/components/ProgressBar";
+import { epicColumns } from "@/features/home/DeliveryBoard";
 import { useUiStore } from "@/store/ui";
 
 export function EpicsPage() {
@@ -22,63 +22,20 @@ export function EpicsPage() {
     [rows],
   );
 
+  const risky = (r: EpicListRow) => r.delivery?.status === "at_risk" || r.delivery?.status === "off_track";
   const filtered = rows.filter((r) => {
-    if (epicFilters.atRiskOnly && !r.atRisk) return false;
+    if (epicFilters.atRiskOnly && !risky(r)) return false;
     if (epicFilters.spilledOnly && r.spillCount === 0) return false;
     if (epicFilters.owner && r.epic.owner !== epicFilters.owner) return false;
     return true;
   });
 
   const columns: Column<EpicListRow>[] = [
-    { key: "key", header: "Epic", width: "110px", render: (r) => <span className="key">{r.epic.key}</span> },
-    {
-      key: "name",
-      header: "Name",
-      render: (r) => (
-        <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-          {r.epic.name}
-          {r.atRisk && <Badge kind="risk" />}
-          {r.epic.carriedFrom && <Badge kind="carried" title={`from ${r.epic.carriedFrom}`} />}
-          {r.epic.removedFromPlan && <Badge kind="removed" />}
-          {r.statusNote && <Badge kind="mismatch" title={r.statusNote} />}
-          {r.breakdown.unestimatedCount > 0 && (
-            <Badge kind="unestimated" label={`${r.breakdown.unestimatedCount} unestimated`} />
-          )}
-        </span>
-      ),
-    },
-    { key: "owner", header: "Owner", width: "140px", render: (r) => r.epic.owner ?? "—" },
-    {
-      key: "progress",
-      header: "Progress",
-      width: "300px",
-      render: (r) => <BreakdownBar b={r.breakdown} />,
-    },
-    {
-      key: "pace",
-      header: "Pace",
-      width: "80px",
-      align: "right",
-      render: (r) => {
-        const pct = Math.round(r.pace * 100);
-        const color = pct < -15 ? "var(--bad)" : pct < 0 ? "var(--warn)" : "var(--good)";
-        return (
-          <span style={{ color }}>
-            {pct >= 0 ? "▲" : "▼"} {Math.abs(pct)}%
-          </span>
-        );
-      },
-    },
-    {
-      key: "span",
-      header: "Sprints",
-      width: "140px",
-      render: (r) => <span className="faint">{r.sprintSpan ?? "—"}</span>,
-    },
+    ...epicColumns(),
     {
       key: "spill",
       header: "Spill",
-      width: "100px",
+      width: "90px",
       render: (r) => (r.spillCount > 0 ? <Badge kind="spill" label={`${r.spillCount}`} /> : null),
     },
   ];
@@ -92,7 +49,7 @@ export function EpicsPage() {
       <div className="row mb" style={{ flexWrap: "wrap" }}>
         <FilterChips
           options={[
-            { id: "atRisk", label: "⚠ At risk only", active: epicFilters.atRiskOnly },
+            { id: "atRisk", label: "⚠ At risk or off track", active: epicFilters.atRiskOnly },
             { id: "spilled", label: "⮔ Spilled only", active: epicFilters.spilledOnly },
           ]}
           onToggle={(id) =>

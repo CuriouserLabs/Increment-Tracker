@@ -17,4 +17,9 @@ carriedFrom: string | null,
 /**
  * Epic no longer matches the increment JQL but is kept visible.
  */
-removedFromPlan: boolean, };
+removedFromPlan: boolean, 
+/**
+ * Position in Jira's rank order (1 = top priority); `None` when the
+ * increment query sets its own order or Jira has no Rank field.
+ */
+rank: number | null, };

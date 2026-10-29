@@ -1,16 +1,22 @@
 //! Conservative, high-signal insight rules (§10 of the spec). Insights are
 //! computed on demand, deduplicated by id, capped at MAX_INSIGHTS, and each
-//! card explains *why* it fired.
+//! card explains *why* it fired and links to its evidence.
+
+use std::collections::HashMap;
 
 use chrono::{Duration, NaiveDate};
 
+use super::delivery::{DeliveryStatus, EpicDelivery};
+use super::forecast::Forecast;
 use super::model::{Epic, Increment, Issue, Sprint, SprintState};
-use super::progress::{breakdown, expected_progress, increment_scope, planned_issues, ProgressBasis};
+use super::progress::{breakdown, increment_scope, planned_issues, ProgressBasis};
 use super::timeline::{gantt, sprint_completion};
 use super::view::{Insight, InsightSeverity};
 
 pub const MAX_INSIGHTS: usize = 7;
 const SPRINT_SPILL_WARN: f64 = 0.25;
+/// The increment is off track when 85% of simulations get less than this
+/// share of the scope done by the end.
 const PROJECTION_TARGET: f64 = 0.85;
 const OWNER_SHARE_WARN: f64 = 0.40;
 const IMPUTED_RATIO_WARN: f64 = 0.30;
@@ -21,90 +27,39 @@ pub fn generate(
     epics: &[Epic],
     issues: &[Issue],
     sprints: &[Sprint],
+    delivery: &HashMap<String, EpicDelivery>,
+    forecast: Option<&Forecast>,
     today: NaiveDate,
 ) -> Vec<Insight> {
     let mut out: Vec<Insight> = Vec::new();
-    let rows = gantt(increment, epics, issues, today);
+    let rows = gantt(epics, issues, delivery);
     let planned = planned_issues(epics, issues);
-    // Sprint health looks at everything in the sprints; projections only at
-    // the plan's share of the throughput, since that is what burns it down.
     let completion = sprint_completion(sprints, issues);
     let closed: Vec<_> = completion
         .iter()
         .filter(|c| c.state == SprintState::Closed)
         .collect();
-    let planned_completion = sprint_completion(sprints, &planned);
-
-    // Median planned done-SP per closed sprint = demonstrated throughput.
-    let median_throughput: Option<f64> = {
-        let mut done: Vec<f64> = planned_completion
-            .iter()
-            .filter(|c| c.state == SprintState::Closed)
-            .map(|c| c.done_sp)
-            .collect();
-        if done.is_empty() {
-            None
-        } else {
-            done.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            Some(if done.len() % 2 == 1 {
-                done[done.len() / 2]
-            } else {
-                (done[done.len() / 2 - 1] + done[done.len() / 2]) / 2.0
-            })
-        }
-    };
-    let remaining_sprints = sprints
-        .iter()
-        .filter(|s| {
-            s.state != SprintState::Closed
-                && s.start_date
-                    .map(|d| d.date_naive() <= increment.end_date)
-                    .unwrap_or(true)
-        })
-        .count()
-        .max(remaining_sprints_by_calendar(increment, today));
-
     let one_sprint_elapsed = today >= increment.start_date + Duration::days(14);
+    let unit = |basis: ProgressBasis, amount: f64| match basis {
+        ProgressBasis::StoryPoints => format!("{amount:.0} SP"),
+        ProgressBasis::ItemCount => format!("{amount:.0} item(s)"),
+    };
 
-    // --- Epic at risk -------------------------------------------------------
+    // --- Epic off track -------------------------------------------------------
+    // At-risk epics are on the delivery board; only off-track ones get a card.
     for row in &rows {
-        if !row.at_risk || !one_sprint_elapsed {
+        let Some(d) = delivery.get(&row.epic_key) else { continue };
+        if d.status != DeliveryStatus::OffTrack || !one_sprint_elapsed {
             continue;
         }
-        let remaining_sp = row.total_sp - row.done_sp;
-        let by_sp = row.basis == ProgressBasis::StoryPoints;
-        // Only fire when the remaining work plausibly doesn't fit. Without
-        // usable estimates there's no SP to compare against throughput.
-        let fits = by_sp
-            && median_throughput
-                .map(|m| remaining_sp <= m * remaining_sprints as f64)
-                .unwrap_or(false);
-        if !fits {
-            let expected = expected_progress(
-                row.start_date.unwrap_or(increment.start_date),
-                row.end_date.unwrap_or(increment.end_date),
-                today,
-            );
-            let remaining = if by_sp {
-                format!("{remaining_sp:.0} SP remain")
-            } else {
-                format!("{} of {} items remain", row.total_count - row.done_count, row.total_count)
-            };
-            out.push(Insight {
-                id: format!("epic-at-risk:{}", row.epic_key),
-                severity: InsightSeverity::Warning,
-                title: format!("Epic at risk: {}", row.name),
-                detail: format!(
-                    "{} is {:.0}% done but {:.0}% of its timeline has passed; {} across {} remaining sprint(s).",
-                    row.epic_key,
-                    row.progress * 100.0,
-                    expected * 100.0,
-                    remaining,
-                    remaining_sprints
-                ),
-                sp_impact: remaining_sp,
-            });
-        }
+        out.push(Insight {
+            id: format!("epic-off-track:{}", row.epic_key),
+            severity: InsightSeverity::Warning,
+            title: format!("Epic off track: {}", row.name),
+            detail: format!("{} has {} left. {}", row.epic_key, unit(d.basis, d.remaining), d.reason),
+            sp_impact: row.total_sp - row.done_sp,
+            link: Some(format!("/epics/{}", row.epic_key)),
+        });
     }
 
     // --- Unplanned work ---------------------------------------------------------
@@ -122,6 +77,7 @@ pub fn generate(
                     sprint_sp
                 ),
                 sp_impact: last.unplanned_sp,
+                link: Some(format!("/sprints/{}", last.sprint_id)),
             });
         }
     }
@@ -140,6 +96,7 @@ pub fn generate(
                     last.committed_sp
                 ),
                 sp_impact: last.spilled_sp,
+                link: Some(format!("/sprints/{}", last.sprint_id)),
             });
         }
     }
@@ -161,61 +118,68 @@ pub fn generate(
                 if chronic.len() > 5 { ", …" } else { "" }
             ),
             sp_impact: sp,
+            link: Some("/sprints?tab=spillover".into()),
         });
     }
 
     // --- Increment off track ------------------------------------------------
-    // Projected in SP, so only when SP is the increment's basis.
-    let b = breakdown(&increment_scope(increment, epics, issues));
-    if let Some(m) = median_throughput.filter(|_| b.basis == ProgressBasis::StoryPoints) {
-        let projected = b.done_sp + m * remaining_sprints as f64;
-        if b.total_sp > 0.0 && projected < PROJECTION_TARGET * b.total_sp {
-            out.push(Insight {
-                id: "increment-off-track".into(),
-                severity: InsightSeverity::Critical,
-                title: "Increment likely to miss its target".into(),
-                detail: format!(
-                    "At the median pace of {:.0} SP/sprint, projected completion is {:.0} of {:.0} SP ({:.0}%).",
-                    m,
-                    projected.min(b.total_sp),
-                    b.total_sp,
-                    (projected / b.total_sp * 100.0).min(100.0)
-                ),
-                sp_impact: b.total_sp - projected.min(b.total_sp),
-            });
-        }
+    if let Some(f) = forecast.filter(|f| f.p85_share_at_end < PROJECTION_TARGET) {
+        let at_end = f.p85_share_at_end * f.total;
+        out.push(Insight {
+            id: "increment-off-track".into(),
+            severity: InsightSeverity::Critical,
+            title: "Increment likely to miss its target".into(),
+            detail: format!(
+                "At the throughput of the last {} sprint(s), 85% of simulations finish only {:.0}% of the scope ({} of {}) by {}; half reach {:.0}%.",
+                f.throughput.len(),
+                f.p85_share_at_end * 100.0,
+                unit(f.basis, at_end),
+                unit(f.basis, f.total),
+                increment.end_date,
+                f.p50_share_at_end * 100.0
+            ),
+            sp_impact: match f.basis {
+                ProgressBasis::StoryPoints => f.total - at_end,
+                ProgressBasis::ItemCount => 0.0,
+            },
+            link: Some("/epics".into()),
+        });
     }
 
     // --- Owner bottleneck -----------------------------------------------------
-    let at_risk_rows: Vec<_> = rows.iter().filter(|r| r.at_risk).collect();
-    let total_remaining: f64 = rows.iter().map(|r| r.total_sp - r.done_sp).sum();
+    let total_remaining: f64 = delivery.values().map(|d| d.remaining).sum();
     if total_remaining > 0.0 {
-        use std::collections::HashMap;
         let mut by_owner: HashMap<&str, (f64, u32)> = HashMap::new();
-        for r in &at_risk_rows {
+        for r in &rows {
+            let Some(d) = delivery.get(&r.epic_key).filter(|d| d.status.is_risky()) else {
+                continue;
+            };
             if let Some(o) = &r.owner {
                 let e = by_owner.entry(o.as_str()).or_default();
-                e.0 += r.total_sp - r.done_sp;
+                e.0 += d.remaining;
                 e.1 += 1;
             }
         }
-        for (owner, (sp, epic_count)) in by_owner {
-            if epic_count >= 2 && sp / total_remaining > OWNER_SHARE_WARN {
+        for (owner, (remaining, epic_count)) in by_owner {
+            if epic_count >= 2 && remaining / total_remaining > OWNER_SHARE_WARN {
                 out.push(Insight {
                     id: format!("owner-bottleneck:{owner}"),
                     severity: InsightSeverity::Warning,
                     title: format!("Load concentration on {owner}"),
                     detail: format!(
-                        "{owner} owns {:.0}% of all remaining SP across {epic_count} at-risk epics — consider rebalancing.",
-                        sp / total_remaining * 100.0
+                        "{owner} owns {:.0}% of all remaining work across {epic_count} at-risk epics — consider rebalancing.",
+                        remaining / total_remaining * 100.0
                     ),
-                    sp_impact: sp,
+                    sp_impact: remaining,
+                    link: Some("/epics".into()),
                 });
             }
         }
     }
 
     // --- Data quality ---------------------------------------------------------
+    let b = breakdown(&increment_scope(increment, epics, issues));
+    let health = Some("/health".to_string());
     if b.total_count > 0 && b.basis == ProgressBasis::ItemCount {
         out.push(Insight {
             id: "data-quality-unestimated".into(),
@@ -227,6 +191,7 @@ pub fn generate(
                 b.unestimated_count
             ),
             sp_impact: 0.0,
+            link: health.clone(),
         });
     } else if b.total_sp > 0.0 && b.imputed_sp / b.total_sp > IMPUTED_RATIO_WARN {
         out.push(Insight {
@@ -239,6 +204,7 @@ pub fn generate(
                 b.unestimated_count
             ),
             sp_impact: b.imputed_sp,
+            link: health.clone(),
         });
     }
     let no_children: Vec<&str> = rows
@@ -256,6 +222,7 @@ pub fn generate(
                 no_children.join(", ")
             ),
             sp_impact: 0.0,
+            link: health.clone(),
         });
     }
     let mismatched: Vec<&str> = rows
@@ -273,6 +240,7 @@ pub fn generate(
                 mismatched.join(", ")
             ),
             sp_impact: 0.0,
+            link: health,
         });
     }
 
@@ -286,14 +254,11 @@ pub fn generate(
     out
 }
 
-fn remaining_sprints_by_calendar(increment: &Increment, today: NaiveDate) -> usize {
-    let days_left = (increment.end_date - today).num_days().max(0);
-    (days_left as f64 / 14.0).ceil() as usize
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::delivery::assess;
+    use crate::domain::forecast::project;
     use crate::domain::model::test_support::*;
     use crate::domain::model::{IssueSprint, StatusCategory::*};
 
@@ -317,13 +282,24 @@ mod tests {
         }
     }
 
+    /// The dashboard's pipeline: forecast, delivery status, then insights.
+    fn run(epics: &[Epic], issues: &[Issue], sprints: &[Sprint], today: NaiveDate) -> Vec<Insight> {
+        let inc = increment();
+        let scope = increment_scope(&inc, epics, issues);
+        let now = today.and_hms_opt(12, 0, 0).unwrap().and_utc();
+        let projection = project(&inc, sprints, &scope, &planned_issues(epics, issues), now);
+        let basis = breakdown(&scope).basis;
+        let delivery = assess(&inc, epics, issues, &scope, basis, projection.as_ref(), today);
+        let forecast = projection.as_ref().map(|p| &p.forecast);
+        generate(&inc, epics, issues, sprints, &delivery, forecast, today)
+    }
+
     #[test]
     fn quiet_when_on_track() {
-        let inc = increment();
         let epics = vec![epic("E-1", "Healthy")];
         // Halfway through time, half done.
         let issues = vec![issue("A-1", "E-1", 5.0, Done), issue("A-2", "E-1", 5.0, New)];
-        let insights = generate(&inc, &epics, &issues, &[], date(2026, 2, 15));
+        let insights = run(&epics, &issues, &[], date(2026, 2, 15));
         assert!(
             insights.iter().all(|i| i.severity == InsightSeverity::Info),
             "expected no warnings, got {insights:?}"
@@ -332,7 +308,6 @@ mod tests {
 
     #[test]
     fn chronic_spill_is_critical_and_capped() {
-        let inc = increment();
         let epics = vec![epic("E-1", "Spilly epic")];
         let sprints = vec![
             sprint(1, "S1", SprintState::Closed, dt(2026, 1, 5), dt(2026, 1, 19)),
@@ -341,17 +316,17 @@ mod tests {
         let mut chronic = issue("A-1", "E-1", 8.0, InProgress);
         chronic.sprints = vec![link(1, Some(false)), link(2, Some(false))];
         chronic.spill_count = 2;
-        let insights = generate(&inc, &epics, &[chronic], &sprints, date(2026, 2, 15));
+        let insights = run(&epics, &[chronic], &sprints, date(2026, 2, 15));
         assert!(insights.len() <= MAX_INSIGHTS);
         let top = &insights[0];
         assert_eq!(top.severity, InsightSeverity::Critical);
         assert!(top.id == "chronic-spill" || top.id == "increment-off-track");
-        assert!(insights.iter().any(|i| i.id == "chronic-spill"));
+        let chronic = insights.iter().find(|i| i.id == "chronic-spill").expect("fires");
+        assert_eq!(chronic.link.as_deref(), Some("/sprints?tab=spillover"));
     }
 
     #[test]
-    fn unestimated_epic_at_risk_is_reported_in_items() {
-        let inc = increment();
+    fn unestimated_off_track_epic_is_reported_in_items() {
         let epics = vec![epic("E-1", "Unestimated bugs")];
         let issues: Vec<Issue> = (1..=4)
             .map(|n| {
@@ -361,15 +336,15 @@ mod tests {
             })
             .collect();
         // Most of the timeline gone, 1 of 4 items done.
-        let insights = generate(&inc, &epics, &issues, &[], date(2026, 3, 10));
-        let at_risk = insights.iter().find(|i| i.id == "epic-at-risk:E-1").expect("fires");
-        assert!(at_risk.detail.contains("3 of 4 items remain"), "{}", at_risk.detail);
+        let insights = run(&epics, &issues, &[], date(2026, 3, 10));
+        let off = insights.iter().find(|i| i.id == "epic-off-track:E-1").expect("fires");
+        assert!(off.detail.contains("3 item(s) left"), "{}", off.detail);
+        assert_eq!(off.link.as_deref(), Some("/epics/E-1"));
         assert!(insights.iter().any(|i| i.title == "Too few estimates for story points"));
     }
 
     #[test]
     fn unplanned_heavy_sprint_is_flagged() {
-        let inc = increment();
         let epics = vec![epic("E-1", "Planned")];
         let sprints = vec![sprint(1, "S1", SprintState::Closed, dt(2026, 1, 5), dt(2026, 1, 19))];
         let mut planned = issue("A-1", "E-1", 3.0, Done);
@@ -377,25 +352,32 @@ mod tests {
         let mut support = issue("S-1", "", 6.0, Done);
         support.origin = crate::domain::model::WorkOrigin::NoEpic;
         support.sprints = vec![link(1, Some(true))];
-        let insights = generate(&inc, &epics, &[planned, support], &sprints, date(2026, 1, 25));
+        let insights = run(&epics, &[planned, support], &sprints, date(2026, 1, 25));
         let i = insights.iter().find(|i| i.id == "unplanned-work:1").expect("fires");
         assert!(i.detail.starts_with("67% of the sprint (6 of 9 SP)"), "{}", i.detail);
+        assert_eq!(i.link.as_deref(), Some("/sprints/1"));
     }
 
     #[test]
-    fn off_track_projection_fires_with_low_throughput() {
-        let inc = increment();
+    fn off_track_forecast_fires_with_low_throughput() {
         let epics = vec![epic("E-1", "Big")];
-        let sprints = vec![sprint(1, "S1", SprintState::Closed, dt(2026, 1, 5), dt(2026, 1, 19))];
-        // 100 SP scope, 2 done in the only closed sprint, ~5 sprints left:
-        // projection ≈ 12 SP « 85.
-        let mut done = issue("A-0", "E-1", 2.0, Done);
-        done.sprints = vec![link(1, Some(true))];
-        let mut issues = vec![done];
-        for n in 1..=49 {
+        let sprints = vec![
+            sprint(1, "S1", SprintState::Closed, dt(2026, 1, 5), dt(2026, 1, 19)),
+            sprint(2, "S2", SprintState::Closed, dt(2026, 1, 19), dt(2026, 2, 2)),
+        ];
+        // 100 SP scope, 2 SP done per closed sprint, ~4 sprints left:
+        // ≈ 12 SP by the end, far below 85.
+        let mut issues = Vec::new();
+        for (n, sprint_id) in [(1, 1), (2, 2)] {
+            let mut done = issue(&format!("D-{n}"), "E-1", 2.0, Done);
+            done.sprints = vec![link(sprint_id, Some(true))];
+            issues.push(done);
+        }
+        for n in 1..=48 {
             issues.push(issue(&format!("A-{n}"), "E-1", 2.0, New));
         }
-        let insights = generate(&inc, &epics, &issues, &sprints, date(2026, 2, 1));
-        assert!(insights.iter().any(|i| i.id == "increment-off-track"));
+        let insights = run(&epics, &issues, &sprints, date(2026, 2, 3));
+        let off = insights.iter().find(|i| i.id == "increment-off-track").expect("fires");
+        assert!(off.detail.starts_with("At the throughput of the last 2 sprint(s)"), "{}", off.detail);
     }
 }
