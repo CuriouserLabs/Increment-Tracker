@@ -11,10 +11,15 @@ import type {
   EpicDetail,
   EpicListRow,
   FieldMapping,
+  FieldUsage,
   FlowReport,
   HealthReport,
+  ImportResult,
   Increment,
   IncrementInput,
+  IncrementPreview,
+  IncrementSuggestion,
+  JiraField,
   JqlValidation,
   ProjectView,
   SaveConnectionInput,
@@ -24,8 +29,11 @@ import type {
   SprintCompletionPoint,
   SprintNaming,
   SprintDetail,
+  SyncLogEntry,
+  SyncPrefs,
   SyncSummary,
   TestConnectionInput,
+  Thresholds,
 } from "./types";
 
 export const api = {
@@ -61,10 +69,20 @@ export const api = {
   setActiveIncrement: (id: number) => invoke<void>("set_active_increment", { id }),
   validateJql: (jql: string) => invoke<JqlValidation>("validate_jql", { jql }),
   clearLocalData: () => invoke<void>("clear_local_data"),
+  saveThresholds: (thresholds: Thresholds) => invoke<Thresholds>("save_thresholds", { thresholds }),
+  saveSyncPrefs: (prefs: SyncPrefs) => invoke<void>("save_sync_prefs", { prefs }),
+  listJiraFields: () => invoke<JiraField[]>("list_jira_fields"),
+  fieldUsage: (fieldId: string) => invoke<FieldUsage>("field_usage", { fieldId }),
+  suggestIncrement: () => invoke<IncrementSuggestion | null>("suggest_increment"),
+  previewIncrement: (input: IncrementInput) => invoke<IncrementPreview>("preview_increment", { input }),
+  exportSettings: () => invoke<string>("export_settings"),
+  importSettings: (json: string) => invoke<ImportResult>("import_settings", { json }),
 
   // Sync
   syncIncrement: (incrementId: number) =>
     invoke<SyncSummary>("sync_increment", { incrementId }),
+  cancelSync: () => invoke<void>("cancel_sync"),
+  getSyncLog: () => invoke<SyncLogEntry[]>("get_sync_log"),
 
   // Queries
   getDashboard: (incrementId: number) =>

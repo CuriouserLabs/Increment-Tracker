@@ -10,6 +10,7 @@
 //! company): a regex with two capture groups (increment number, then sprint
 //! number) plus the number of sprints per increment.
 
+use chrono::{Duration, NaiveDate};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -139,6 +140,98 @@ pub fn filter_to_increment(
         .collect()
 }
 
+/// An increment proposed from the team's board sprints.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct IncrementSuggestion {
+    pub name: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+    /// The sprints it would run in.
+    pub sprints: Vec<String>,
+}
+
+/// Propose the increment running now, or the next one when that is already
+/// set up. With the naming convention, an increment is the sprints sharing
+/// an increment number; without it, `sprints_per_increment` consecutive
+/// sprints from the running (or next) sprint. The name continues the
+/// numbering of the configured increments ("PI 24" → "PI 25"), falling back
+/// to "Increment <n>".
+pub fn suggest_increment(
+    sprints: &[Sprint],
+    naming: &SprintNaming,
+    existing: &[Increment],
+    today: NaiveDate,
+) -> Option<IncrementSuggestion> {
+    let mut dated: Vec<&Sprint> = sprints
+        .iter()
+        .filter(|s| s.start_date.is_some() && s.end_date.is_some())
+        .collect();
+    dated.sort_by_key(|s| s.start_date);
+    let taken = |name: &str, start: NaiveDate| {
+        existing
+            .iter()
+            .any(|i| i.name.eq_ignore_ascii_case(name) || i.start_date == start)
+    };
+    let prefix = existing
+        .iter()
+        .max_by_key(|i| i.start_date)
+        .and_then(|i| Regex::new(r"^(.*?)\s*\d+\s*$").ok()?.captures(&i.name).map(|c| c[1].trim().to_string()))
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| "Increment".to_string());
+    let span = |group: &[&Sprint]| -> (NaiveDate, NaiveDate) {
+        let start = group.iter().filter_map(|s| s.start_date).min().unwrap().date_naive();
+        let end = group.iter().filter_map(|s| s.end_date).max().unwrap().date_naive();
+        (start, end)
+    };
+    let names = |group: &[&Sprint]| group.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+
+    // From the running sprint on (or the next to start).
+    let from = dated
+        .iter()
+        .position(|s| s.state == SprintState::Active)
+        .or_else(|| dated.iter().position(|s| s.start_date.unwrap().date_naive() >= today))?;
+    let upcoming = &dated[from..];
+
+    // Naming convention: one increment number at a time.
+    let mut numbers: Vec<i64> = upcoming.iter().filter_map(|s| naming.parse(&s.name).map(|p| p.increment)).collect();
+    numbers.dedup();
+    for n in numbers {
+        let group: Vec<&Sprint> = dated
+            .iter()
+            .copied()
+            .filter(|s| naming.parse(&s.name).is_some_and(|p| p.increment == n))
+            .collect();
+        let (start_date, end_date) = span(&group);
+        let name = format!("{prefix} {n}");
+        if !taken(&name, start_date) {
+            return Some(IncrementSuggestion { name, start_date, end_date, sprints: names(&group) });
+        }
+    }
+
+    // No convention: fixed-size runs of consecutive sprints.
+    let size = naming.sprints_per_increment.max(1) as usize;
+    let next_number = existing
+        .iter()
+        .filter_map(|i| Regex::new(r"(\d+)\s*$").ok()?.captures(&i.name)?[1].parse::<i64>().ok())
+        .max()
+        .map_or(1, |n| n + 1);
+    for (k, group) in upcoming.chunks(size).enumerate() {
+        let (start_date, mut end_date) = span(group);
+        // Fewer sprints planned than an increment holds: extend at their length.
+        if group.len() < size {
+            let length = (end_date - start_date).num_days() / group.len() as i64;
+            end_date += Duration::days(length * (size - group.len()) as i64);
+        }
+        let name = format!("{prefix} {}", next_number + k as i64);
+        if !taken(&name, start_date) {
+            return Some(IncrementSuggestion { name, start_date, end_date, sprints: names(group) });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +246,49 @@ mod tests {
             end_date: date(2026, 3, 27),
             is_active: true,
         }
+    }
+
+    fn board_sprints(names: &[&str], first_active: usize) -> Vec<Sprint> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(n, name)| {
+                let start = dt(2026, 1, 5) + Duration::days(14 * n as i64);
+                let state = match n.cmp(&first_active) {
+                    std::cmp::Ordering::Less => SprintState::Closed,
+                    std::cmp::Ordering::Equal => SprintState::Active,
+                    std::cmp::Ordering::Greater => SprintState::Future,
+                };
+                sprint(n as i64 + 1, name, state, start, start + Duration::days(14))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn suggests_the_running_increment_from_sprint_names() {
+        let sprints = board_sprints(&["Team 25:5", "Team 25:6", "Team 26:1", "Team 26:2"], 1);
+        let s = suggest_increment(&sprints, &SprintNaming::default(), &[], date(2026, 1, 25)).unwrap();
+        assert_eq!(s.name, "Increment 25");
+        assert_eq!(s.sprints, vec!["Team 25:5", "Team 25:6"]);
+        assert_eq!((s.start_date, s.end_date), (date(2026, 1, 5), date(2026, 2, 2)));
+
+        // Increment 25 is set up already ("PI 25"): suggest the next, named alike.
+        let mut pi = increment();
+        pi.name = "PI 25".into();
+        let s = suggest_increment(&sprints, &SprintNaming::default(), &[pi], date(2026, 1, 25)).unwrap();
+        assert_eq!(s.name, "PI 26");
+        assert_eq!(s.sprints, vec!["Team 26:1", "Team 26:2"]);
+    }
+
+    #[test]
+    fn without_the_convention_takes_a_run_of_sprints() {
+        let sprints = board_sprints(&["Sprint 40", "Sprint 41", "Sprint 42"], 1);
+        let naming = SprintNaming { sprints_per_increment: 3, ..SprintNaming::default() };
+        let s = suggest_increment(&sprints, &naming, &[], date(2026, 1, 25)).unwrap();
+        assert_eq!(s.name, "Increment 1");
+        assert_eq!(s.sprints, vec!["Sprint 41", "Sprint 42"]);
+        // Two sprints planned of three: the end is extended by one sprint.
+        assert_eq!((s.start_date, s.end_date), (date(2026, 1, 19), date(2026, 3, 2)));
     }
 
     #[test]

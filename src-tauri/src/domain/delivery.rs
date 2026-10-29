@@ -14,14 +14,7 @@ use ts_rs::TS;
 use super::forecast::Projection;
 use super::model::{Epic, Increment, Issue};
 use super::progress::{epic_breakdown, expected_progress, ProgressBasis};
-
-/// Without a forecast, an epic lagging elapsed time by more than this is at
-/// risk, and by twice this off track.
-pub const AT_RISK_LAG: f64 = 0.15;
-/// With a forecast: on track when at least this share of simulations meet
-/// the target, at risk down to `AT_RISK_LIKELIHOOD`, off track below it.
-pub const ON_TRACK_LIKELIHOOD: f64 = 0.85;
-pub const AT_RISK_LIKELIHOOD: f64 = 0.5;
+use super::thresholds::Thresholds;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -79,7 +72,11 @@ pub fn delivery_order<'a>(epics: &'a [Epic], issues: &[Issue]) -> Vec<&'a Epic> 
 
 /// Delivery status of every planned epic, keyed by epic. `scope` is the
 /// increment's scope (what remaining work is measured on); `basis` its
-/// progress basis.
+/// progress basis. With a forecast, an epic is on track when at least
+/// `on_track_likelihood` of simulations meet its target and at risk down to
+/// `at_risk_likelihood`; without one, at risk when it lags elapsed time by
+/// more than `at_risk_lag` and off track at twice that.
+#[allow(clippy::too_many_arguments)]
 pub fn assess(
     increment: &Increment,
     epics: &[Epic],
@@ -87,6 +84,7 @@ pub fn assess(
     scope: &[Issue],
     basis: ProgressBasis,
     projection: Option<&Projection>,
+    thresholds: &Thresholds,
     today: NaiveDate,
 ) -> HashMap<String, EpicDelivery> {
     let ranked = epics.iter().any(|e| e.rank.is_some());
@@ -127,9 +125,9 @@ pub fn assess(
             d.p50_finish = p50;
             d.p85_finish = p85;
             d.on_time_likelihood = Some(likelihood);
-            d.status = if likelihood >= ON_TRACK_LIKELIHOOD {
+            d.status = if likelihood >= thresholds.on_track_likelihood {
                 DeliveryStatus::OnTrack
-            } else if likelihood >= AT_RISK_LIKELIHOOD {
+            } else if likelihood >= thresholds.at_risk_likelihood {
                 DeliveryStatus::AtRisk
             } else {
                 DeliveryStatus::OffTrack
@@ -141,9 +139,9 @@ pub fn assess(
         } else {
             let expected = expected_progress(e.start_date.unwrap_or(increment.start_date), target, today);
             let lag = expected - b.progress;
-            d.status = if lag > 2.0 * AT_RISK_LAG {
+            d.status = if lag > 2.0 * thresholds.at_risk_lag {
                 DeliveryStatus::OffTrack
-            } else if lag > AT_RISK_LAG {
+            } else if lag > thresholds.at_risk_lag {
                 DeliveryStatus::AtRisk
             } else {
                 DeliveryStatus::OnTrack
@@ -221,7 +219,8 @@ mod tests {
             .then(|| project(&inc, &sprints(), &scope, &planned, now))
             .flatten();
         assert_eq!(projection.is_some(), with_forecast);
-        assess(&inc, epics, issues, &scope, breakdown(&scope).basis, projection.as_ref(), now.date_naive())
+        let t = Thresholds::default();
+        assess(&inc, epics, issues, &scope, breakdown(&scope).basis, projection.as_ref(), &t, now.date_naive())
     }
 
     #[test]
@@ -260,7 +259,8 @@ mod tests {
         let epics = vec![epic("E-1", "Behind"), epic("E-2", "Fine")];
         let inc = increment();
         let scope = increment_scope(&inc, &epics, &issues);
-        let d = assess(&inc, &epics, &issues, &scope, ProgressBasis::StoryPoints, None, date(2026, 2, 10));
+        let t = Thresholds::default();
+        let d = assess(&inc, &epics, &issues, &scope, ProgressBasis::StoryPoints, None, &t, date(2026, 2, 10));
         assert_eq!(d["E-1"].status, DeliveryStatus::OffTrack, "{}", d["E-1"].reason);
         assert_eq!(d["E-2"].status, DeliveryStatus::OnTrack);
         assert!(d["E-1"].on_time_likelihood.is_none());

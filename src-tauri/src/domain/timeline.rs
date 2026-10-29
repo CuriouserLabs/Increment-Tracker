@@ -207,6 +207,7 @@ mod tests {
     use crate::domain::delivery::{assess, DeliveryStatus};
     use crate::domain::model::{IssueSprint, StatusCategory::*, StatusEvent};
     use crate::domain::progress::{increment_scope, ProgressBasis};
+    use crate::domain::thresholds::Thresholds;
 
     fn increment() -> Increment {
         Increment {
@@ -226,7 +227,8 @@ mod tests {
         // E-1: 1/1 done. E-2: 0/20 done with half the time gone.
         let issues = vec![issue("A-1", "E-1", 1.0, Done), issue("A-2", "E-2", 20.0, New)];
         let scope = increment_scope(&inc, &epics, &issues);
-        let delivery = assess(&inc, &epics, &issues, &scope, ProgressBasis::StoryPoints, None, date(2026, 2, 15));
+        let t = Thresholds::default();
+        let delivery = assess(&inc, &epics, &issues, &scope, ProgressBasis::StoryPoints, None, &t, date(2026, 2, 15));
         let rows = gantt(&epics, &issues, &delivery);
         assert_eq!(rows[0].epic_key, "E-2"); // biggest first
         assert_eq!(rows[0].delivery, Some(DeliveryStatus::OffTrack));

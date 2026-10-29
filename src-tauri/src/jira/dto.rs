@@ -139,6 +139,12 @@ pub struct SearchResponseDto {
     pub issues: Vec<IssueDto>,
 }
 
+/// Cloud `/rest/api/3/search/approximate-count` response.
+#[derive(Debug, Deserialize)]
+pub struct ApproximateCountDto {
+    pub count: i64,
+}
+
 /// Cloud `/rest/api/3/search/jql` page (token-based pagination).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

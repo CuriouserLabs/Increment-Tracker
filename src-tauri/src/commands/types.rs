@@ -6,6 +6,7 @@ use ts_rs::TS;
 
 use crate::domain::model::{DoneDefinition, Increment};
 use crate::domain::sprint_naming::SprintNaming;
+use crate::domain::thresholds::Thresholds;
 use crate::jira::auth::AuthMode;
 use crate::jira::fields::FieldMapping;
 
@@ -72,9 +73,135 @@ pub struct SettingsView {
     /// Boards whose sprints define each increment's sprints; empty = use the
     /// sprint-name convention.
     pub boards: Vec<BoardRef>,
+    pub thresholds: Thresholds,
+    pub sync_prefs: SyncPrefs,
     pub increments: Vec<Increment>,
     #[ts(type = "number | null")]
     pub active_increment_id: Option<i64>,
+}
+
+/// When the app syncs on its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct SyncPrefs {
+    /// Sync the selected increment when the app opens, if its data is more
+    /// than an hour old.
+    pub sync_on_open: bool,
+    /// Sync every this many minutes while the app is open; 0 = never.
+    pub auto_sync_minutes: u32,
+}
+
+impl Default for SyncPrefs {
+    fn default() -> Self {
+        Self {
+            sync_on_open: true,
+            auto_sync_minutes: 0,
+        }
+    }
+}
+
+/// A Jira field, for picking the field mapping by name.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct JiraField {
+    pub id: String,
+    pub name: String,
+    /// "number", "date", "sprint", "epic_link" or "other".
+    pub kind: String,
+}
+
+/// How many recent issues of the selected projects have a field filled in.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FieldUsage {
+    #[ts(type = "number")]
+    pub with_value: i64,
+    #[ts(type = "number")]
+    pub total: i64,
+}
+
+/// What a sync of an increment definition would pick up, before saving it.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct IncrementPreview {
+    pub epics: u32,
+    pub epic_sample: Vec<JqlSampleIssue>,
+    pub child_issues: u32,
+    /// Epics the children query found nothing under.
+    pub childless_epics: Vec<String>,
+    /// Issues the children query returned that belong to none of the epics.
+    pub dropped_issues: u32,
+    /// The increment's sprints, by start date.
+    pub sprints: Vec<String>,
+    /// "boards" (selected boards, by date) or "names" (sprint-name convention).
+    pub sprint_source: String,
+    /// Set when the app adjusted the query (e.g. added `issuetype = Epic`).
+    pub notice: Option<String>,
+}
+
+/// An increment as exported with the settings.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct IncrementDefinition {
+    pub name: String,
+    pub jql: String,
+    pub start_date: NaiveDate,
+    pub end_date: NaiveDate,
+}
+
+/// Everything needed to set the app up for a team, minus the token and the
+/// cached Jira data, shared as JSON.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct SettingsExport {
+    pub version: u32,
+    pub connection: Option<ConnectionConfig>,
+    pub projects: Vec<String>,
+    pub boards: Vec<BoardRef>,
+    pub field_mapping: Option<FieldMapping>,
+    pub blocked_statuses: Option<Vec<String>>,
+    pub epic_children_clause: Option<String>,
+    pub sprint_naming: Option<SprintNaming>,
+    pub done_definition: Option<DoneDefinition>,
+    pub thresholds: Option<Thresholds>,
+    pub sync_prefs: Option<SyncPrefs>,
+    pub increments: Vec<IncrementDefinition>,
+}
+
+impl Default for SettingsExport {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            connection: None,
+            projects: vec![],
+            boards: vec![],
+            field_mapping: None,
+            blocked_statuses: None,
+            epic_children_clause: None,
+            sprint_naming: None,
+            done_definition: None,
+            thresholds: None,
+            sync_prefs: None,
+            increments: vec![],
+        }
+    }
+}
+
+/// What importing settings changed.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ImportResult {
+    pub increments_added: u32,
+    pub increments_updated: u32,
+    /// The connection is imported only when none is set up yet.
+    pub connection_imported: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

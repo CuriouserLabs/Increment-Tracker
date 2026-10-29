@@ -381,6 +381,29 @@ we slipping?"* from Home in under a minute.
 
 ### Step 5: configuration and usability
 
+**Status: done, with three items deferred.** Built:
+
+- a setup guide (first run and from Settings);
+- field pickers by name, with a usage check;
+- an increment preview (a dry run of the sync's queries);
+- *Suggest from boards* and *Clone* for new increments;
+- adjustable thresholds, including the estimate-coverage threshold left over from Step 2;
+- settings export and import as JSON;
+- sync on open and on a timer, with cancel and a sync log (schema v6);
+- error messages that say what to do;
+- an owner filter shared by the delivery board and the Epics table;
+- *Copy summary* and *Print / PDF*, and *Open in Jira* on every issue list;
+- an updated `SPEC.md` and `README.md`, and a new `USER_GUIDE.md`.
+
+Deferred:
+
+- **Incremental sync.** Every sync still re-reads the increment. Merging partial updates
+  safely with moved and deleted issues is a project of its own, and full syncs are now
+  cancellable and automatic.
+- **Global filters beyond owner** (team, project, label, issue type). These need the
+  forecast and KPIs recomputed per filter in the backend.
+- **A PNG export.** *Print / PDF* covers the one-pager.
+
 - Setup wizard, field and resolution pickers with previews, child-query and sprint-scope
   previews, thresholds in Settings, clone increment, settings import/export.
 - Auto and incremental sync with cancel and a sync log; actionable errors; global

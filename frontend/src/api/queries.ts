@@ -24,6 +24,8 @@ export const keys = {
   changes: (inc: number, days: number) => ["changes", inc, days] as const,
   health: (inc: number) => ["health", inc] as const,
   boards: ["boards"] as const,
+  jiraFields: ["jiraFields"] as const,
+  syncLog: ["syncLog"] as const,
 };
 
 export function useSettings() {
@@ -110,6 +112,10 @@ export function useHealth(incrementId: number | null) {
   });
 }
 
+export function useSyncLog() {
+  return useQuery({ queryKey: keys.syncLog, queryFn: api.getSyncLog });
+}
+
 export function useSyncMutation() {
   const qc = useQueryClient();
   return useMutation({
@@ -118,6 +124,8 @@ export function useSyncMutation() {
       // All read models may have changed.
       qc.invalidateQueries();
     },
+    // A failed or cancelled sync still adds a log entry.
+    onError: () => qc.invalidateQueries({ queryKey: keys.syncLog }),
   });
 }
 

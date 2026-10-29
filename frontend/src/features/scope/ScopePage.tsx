@@ -11,6 +11,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { DataTable, type Column } from "@/components/DataTable";
 import { EmptyState } from "@/components/EmptyState";
 import { KpiCard } from "@/components/KpiCard";
+import { ListHeader } from "@/components/ListHeader";
 import { fmtDateLong, fmtSigned, fmtSp } from "@/lib/format";
 import { openInJira } from "@/lib/jira";
 import { useUiStore } from "@/store/ui";
@@ -44,9 +45,7 @@ export function ScopePage() {
   ];
   const table = (title: string, rows: ScopeItem[], empty: string) => (
     <div className="card mb" style={{ padding: 0 }}>
-      <h3 style={{ padding: "12px 16px 0" }}>
-        {title} ({rows.length})
-      </h3>
+      <ListHeader title={`${title} (${rows.length})`} keys={rows.map((i) => i.key)} />
       <DataTable
         columns={columns}
         rows={rows}

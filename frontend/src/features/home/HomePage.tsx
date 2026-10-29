@@ -6,12 +6,13 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { useDashboard, useSettings } from "@/api/queries";
+import { useChanges, useDashboard, useSettings } from "@/api/queries";
 import type { DashboardData } from "@/api/types";
 import { EmptyState } from "@/components/EmptyState";
 import { KpiCard } from "@/components/KpiCard";
 import { Tabs } from "@/components/Tabs";
 import { fmtAmount, fmtDate, fmtPct, fmtSigned, fmtSp, timeAgo } from "@/lib/format";
+import { buildSummary } from "@/lib/summary";
 import { useUiStore } from "@/store/ui";
 import { BurnupChart } from "./BurnupChart";
 import { ChangesCard } from "./ChangesCard";
@@ -27,17 +28,20 @@ export function HomePage() {
   const { incrementId } = useUiStore();
   const { data: settings } = useSettings();
   const { data, isLoading, error } = useDashboard(incrementId);
+  const { data: changes } = useChanges(incrementId, 7);
+  const { epicFilters, setEpicFilters } = useUiStore();
   const navigate = useNavigate();
   const [tab, setTab] = useState<BoardTab>("board");
+  const [copied, setCopied] = useState(false);
 
   if (!settings?.connection) {
     return (
       <EmptyState
         title="Welcome to Increment Tracker"
-        message="Connect to Jira and define an increment to get started."
+        message="The setup guide connects to Jira and defines your first increment in a few minutes."
         action={
-          <button className="btn" onClick={() => navigate("/settings")}>
-            Open Settings
+          <button className="btn" onClick={() => navigate("/setup")}>
+            Start setup
           </button>
         }
       />
@@ -69,14 +73,36 @@ export function HomePage() {
     );
   }
 
+  const owners = [...new Set(data.epics.map((r) => r.epic.owner).filter((o): o is string => !!o))].sort();
+  const boardRows = epicFilters.owner ? data.epics.filter((r) => r.epic.owner === epicFilters.owner) : data.epics;
+  const copySummary = async () => {
+    await navigator.clipboard.writeText(buildSummary(data, changes));
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+  };
+
   return (
     <div>
-      <h1 className="page-title">
-        {data.increment.name}
-        <small>
-          {fmtDate(data.increment.startDate)} → {fmtDate(data.increment.endDate)} · synced {timeAgo(data.lastSynced)}
-        </small>
-      </h1>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
+        <h1 className="page-title">
+          {data.increment.name}
+          <small>
+            {fmtDate(data.increment.startDate)} → {fmtDate(data.increment.endDate)} · synced {timeAgo(data.lastSynced)}
+          </small>
+        </h1>
+        <div className="row no-print" style={{ gap: 8 }}>
+          <button
+            className="btn secondary small"
+            title="A plain-text status update for Slack, Teams or email"
+            onClick={() => void copySummary()}
+          >
+            {copied ? "Copied ✓" : "Copy summary"}
+          </button>
+          <button className="btn secondary small" title="Print, or save as PDF from the print dialog" onClick={() => window.print()}>
+            Print / PDF
+          </button>
+        </div>
+      </div>
 
       <Kpis data={data} />
 
@@ -92,16 +118,30 @@ export function HomePage() {
             value={tab}
             onChange={setTab}
           />
-          <span className="faint">
+          <span className="row faint" style={{ gap: 10 }}>
             {tab === "board"
               ? data.epics.some((r) => r.epic.rank != null)
                 ? "In Jira rank order · forecast assumes epics are worked in that order"
                 : "No Jira rank available · most progressed first"
               : "Epics with start and end dates"}
+            {tab === "board" && owners.length > 1 && (
+              <select
+                className="select no-print"
+                value={epicFilters.owner ?? ""}
+                onChange={(e) => setEpicFilters({ owner: e.target.value || null })}
+              >
+                <option value="">All owners</option>
+                {owners.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            )}
           </span>
         </div>
         {tab === "board" ? (
-          <DeliveryBoard rows={data.epics} />
+          <DeliveryBoard rows={boardRows} />
         ) : (
           <GanttChart increment={data.increment} rows={data.gantt} sprints={data.sprints} />
         )}

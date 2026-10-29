@@ -6,6 +6,7 @@ import type { SpilledIssueRow } from "@/api/types";
 import { Badge } from "@/components/Badge";
 import { DataTable, type Column } from "@/components/DataTable";
 import { KpiCard } from "@/components/KpiCard";
+import { ListHeader } from "@/components/ListHeader";
 import { StatusChip } from "@/components/StatusChip";
 import { fmtPct, fmtSp } from "@/lib/format";
 import { openInJira } from "@/lib/jira";
@@ -84,7 +85,7 @@ export function SpilloverView() {
 
       {data.chronic.length > 0 && (
         <div className="card mb" style={{ padding: 0, borderColor: "var(--bad)" }}>
-          <h3 style={{ padding: "12px 16px 0", color: "var(--bad)" }}>Chronic offenders</h3>
+          <ListHeader title="Chronic offenders" color="var(--bad)" keys={data.chronic.map((r) => r.issue.key)} />
           <DataTable
             columns={columns}
             rows={data.chronic}
@@ -95,7 +96,7 @@ export function SpilloverView() {
       )}
 
       <div className="card mb" style={{ padding: 0 }}>
-        <h3 style={{ padding: "12px 16px 0" }}>All spilled issues — worst first</h3>
+        <ListHeader title="All spilled issues — worst first" keys={data.all.map((r) => r.issue.key)} />
         <DataTable
           columns={columns}
           rows={data.all}

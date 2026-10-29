@@ -18,6 +18,7 @@ use crate::domain::progress::{
 };
 use crate::domain::scope::{self, ScopeChange};
 use crate::domain::sprint_naming::{self, SprintNaming};
+use crate::domain::thresholds::Thresholds;
 use crate::domain::view::*;
 use crate::domain::{insights, spillover, timeline};
 use crate::error::{AppError, AppResult};
@@ -30,6 +31,15 @@ use super::types::BoardRef;
 fn load(state: &State<'_, AppState>, increment_id: i64) -> AppResult<IncrementBundle> {
     let conn = state.db.lock().unwrap();
     cache::load_bundle(&conn, increment_id)
+}
+
+fn load_thresholds(state: &State<'_, AppState>) -> Thresholds {
+    let conn = state.db.lock().unwrap();
+    super::load_json_setting::<Thresholds>(&conn, super::KEY_THRESHOLDS)
+        .ok()
+        .flatten()
+        .map(Thresholds::sanitized)
+        .unwrap_or_default()
 }
 
 fn load_sprint_naming(state: &State<'_, AppState>) -> SprintNaming {
@@ -82,7 +92,13 @@ struct Outlook {
     delivery: HashMap<String, EpicDelivery>,
 }
 
-fn outlook(bundle: &IncrementBundle, sprints: &[Sprint], scope: &[Issue], now: DateTime<Utc>) -> Outlook {
+fn outlook(
+    bundle: &IncrementBundle,
+    sprints: &[Sprint],
+    scope: &[Issue],
+    thresholds: &Thresholds,
+    now: DateTime<Utc>,
+) -> Outlook {
     let planned = planned_issues(&bundle.epics, &bundle.issues);
     let projection = forecast::project(&bundle.increment, sprints, scope, &planned, now);
     let delivery = delivery::assess(
@@ -92,6 +108,7 @@ fn outlook(bundle: &IncrementBundle, sprints: &[Sprint], scope: &[Issue], now: D
         scope,
         breakdown(scope).basis,
         projection.as_ref(),
+        thresholds,
         now.date_naive(),
     );
     Outlook { projection, delivery }
@@ -116,7 +133,8 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
     // that was still open when the increment started.
     let scope = increment_scope(inc, &bundle.epics, &bundle.issues);
     let b = breakdown(&scope);
-    let Outlook { projection, delivery } = outlook(&bundle, &sprints, &scope, now);
+    let thresholds = load_thresholds(&state);
+    let Outlook { projection, delivery } = outlook(&bundle, &sprints, &scope, &thresholds, now);
 
     // Scope change against the baseline frozen at increment start.
     let change = bundle
@@ -181,6 +199,7 @@ pub fn get_dashboard(state: State<'_, AppState>, increment_id: i64) -> AppResult
             &sprints,
             &delivery,
             forecast.as_ref(),
+            &thresholds,
             now.date_naive(),
         ),
         forecast,
@@ -202,7 +221,7 @@ pub fn get_epics(state: State<'_, AppState>, increment_id: i64) -> AppResult<Vec
     let bundle = load(&state, increment_id)?;
     let sprints = bundle_sprints(&state, &bundle);
     let scope = increment_scope(&bundle.increment, &bundle.epics, &bundle.issues);
-    let Outlook { delivery, .. } = outlook(&bundle, &sprints, &scope, Utc::now());
+    let Outlook { delivery, .. } = outlook(&bundle, &sprints, &scope, &load_thresholds(&state), Utc::now());
     Ok(epic_rows(&bundle.epics, &bundle.issues, &delivery))
 }
 
@@ -221,7 +240,8 @@ pub fn get_epic_detail(
         .cloned()
         .ok_or_else(|| AppError::Config(format!("Epic {epic_key} not found in this increment")))?;
     let scope = increment_scope(&bundle.increment, &bundle.epics, &bundle.issues);
-    let Outlook { mut delivery, .. } = outlook(&bundle, &increment_sprints, &scope, Utc::now());
+    let thresholds = load_thresholds(&state);
+    let Outlook { mut delivery, .. } = outlook(&bundle, &increment_sprints, &scope, &thresholds, Utc::now());
 
     let mut children = epic_issues(&bundle.issues, &epic_key);
     children.sort_by(|a, b| a.key.cmp(&b.key));
@@ -338,7 +358,7 @@ pub fn get_flow(state: State<'_, AppState>, increment_id: i64) -> AppResult<Flow
     Ok(flow::report(
         &bundle.epics,
         &bundle.issues,
-        forecast::cadence_days(&sprints),
+        load_thresholds(&state).ageing_after(forecast::cadence_days(&sprints)),
         Utc::now(),
     ))
 }

@@ -5,6 +5,7 @@ import { useNavigate, useParams } from "react-router-dom";
 
 import { useDashboard, useSettings, useSprintDetail } from "@/api/queries";
 import { IssueTable } from "@/components/IssueTable";
+import { ListHeader } from "@/components/ListHeader";
 import { KpiCard } from "@/components/KpiCard";
 import { fmtDateLong, fmtPct, fmtSp } from "@/lib/format";
 import { openInJira } from "@/lib/jira";
@@ -66,15 +67,13 @@ export function SprintDetailPage() {
 
       {data.spilled.length > 0 && (
         <div className="card mb" style={{ padding: 0, borderColor: "var(--bad)" }}>
-          <h3 style={{ padding: "12px 16px 0", color: "var(--bad)" }}>
-            ⮔ Spilled out of this sprint
-          </h3>
+          <ListHeader title="⮔ Spilled out of this sprint" color="var(--bad)" keys={data.spilled.map((i) => i.key)} />
           <IssueTable issues={data.spilled} sprints={sprints} onOpen={open} />
         </div>
       )}
 
       <div className="card mb" style={{ padding: 0 }}>
-        <h3 style={{ padding: "12px 16px 0" }}>Committed at sprint start</h3>
+        <ListHeader title="Committed at sprint start" keys={data.committed.map((i) => i.key)} />
         <IssueTable
           issues={data.committed}
           sprints={sprints}
@@ -85,7 +84,7 @@ export function SprintDetailPage() {
 
       {data.added.length > 0 && (
         <div className="card mb" style={{ padding: 0 }}>
-          <h3 style={{ padding: "12px 16px 0" }}>＋ Added mid-sprint</h3>
+          <ListHeader title="＋ Added mid-sprint" keys={data.added.map((i) => i.key)} />
           <IssueTable issues={data.added} sprints={sprints} onOpen={open} />
         </div>
       )}

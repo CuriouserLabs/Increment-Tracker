@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::model::{Epic, Increment, Issue, WorkOrigin};
-use super::progress::{breakdown, epic_status_note, increment_scope, MIN_ESTIMATE_COVERAGE};
+use super::progress::{breakdown, epic_status_note, increment_scope};
+use super::thresholds::min_estimate_coverage;
 use super::view::InsightSeverity;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -80,7 +81,7 @@ pub fn report(
         .map(|i| i.key.clone())
         .collect();
     if !unestimated.is_empty() {
-        let low = b.estimate_coverage < MIN_ESTIMATE_COVERAGE;
+        let low = b.estimate_coverage < min_estimate_coverage();
         add(
             "unestimated",
             if low { InsightSeverity::Warning } else { InsightSeverity::Info },

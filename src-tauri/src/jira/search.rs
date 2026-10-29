@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::error::AppResult;
 
 use super::client::JiraClient;
-use super::dto::{IssueDto, SearchPageDto, SearchResponseDto};
+use super::dto::{ApproximateCountDto, IssueDto, SearchPageDto, SearchResponseDto};
 
 const PAGE_SIZE: i64 = 100;
 
@@ -29,6 +29,22 @@ pub async fn search_all(
         Ok(outcome) => Ok(outcome),
         Err(e) if e.is_endpoint_missing() => {
             search_all_v3(client, jql, fields, expand_changelog, &mut on_page).await
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// How many issues match `jql`, without fetching them. Cloud's newer search
+/// has no total, so it falls back to the approximate count.
+pub async fn count(client: &JiraClient, jql: &str) -> AppResult<i64> {
+    let body = json!({ "jql": jql, "maxResults": 0, "fields": ["key"] });
+    match client.post_json::<SearchResponseDto>("/rest/api/2/search", &body).await {
+        Ok(page) => Ok(page.total),
+        Err(e) if e.is_endpoint_missing() => {
+            let approx: ApproximateCountDto = client
+                .post_json("/rest/api/3/search/approximate-count", &json!({ "jql": jql }))
+                .await?;
+            Ok(approx.count)
         }
         Err(e) => Err(e),
     }

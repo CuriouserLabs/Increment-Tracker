@@ -14,5 +14,6 @@ pub mod progress;
 pub mod scope;
 pub mod spillover;
 pub mod sprint_naming;
+pub mod thresholds;
 pub mod timeline;
 pub mod view;

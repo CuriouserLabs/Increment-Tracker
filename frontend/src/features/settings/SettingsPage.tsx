@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
@@ -10,6 +11,9 @@ import { DoneDefinitionSection } from "./DoneDefinitionSection";
 import { FieldMappingSection } from "./FieldMappingSection";
 import { IncrementsSection } from "./IncrementsSection";
 import { ProjectsSection } from "./ProjectsSection";
+import { SyncSection } from "./SyncSection";
+import { ThresholdsSection } from "./ThresholdsSection";
+import { TransferSection } from "./TransferSection";
 
 export function SettingsPage() {
   const { data: settings, isLoading, error } = useSettings();
@@ -19,6 +23,7 @@ export function SettingsPage() {
   const [sprintPattern, setSprintPattern] = useState<string | null>(null);
   const [sprintsPer, setSprintsPer] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const navigate = useNavigate();
 
   if (isLoading) return <div className="empty">Loading settings…</div>;
   if (error) return <div className="error-banner">{String(error)}</div>;
@@ -51,7 +56,14 @@ export function SettingsPage() {
 
   return (
     <div style={{ maxWidth: 820 }}>
-      <h1 className="page-title">Settings</h1>
+      <div className="row mb" style={{ justifyContent: "space-between" }}>
+        <h1 className="page-title" style={{ margin: 0 }}>
+          Settings
+        </h1>
+        <button className="btn secondary" onClick={() => navigate("/setup")}>
+          Setup guide
+        </button>
+      </div>
 
       <ConnectionSection settings={settings} />
 
@@ -62,6 +74,8 @@ export function SettingsPage() {
           <IncrementsSection settings={settings} />
           <FieldMappingSection settings={settings} />
           <DoneDefinitionSection settings={settings} />
+          <ThresholdsSection settings={settings} />
+          <SyncSection settings={settings} />
 
           <div className="card section">
             <h3>Advanced</h3>
@@ -112,6 +126,8 @@ export function SettingsPage() {
               Save advanced settings
             </button>
           </div>
+
+          <TransferSection />
 
           <div className="card section">
             <h3>Local data</h3>

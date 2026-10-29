@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{params, Connection};
+use serde::Serialize;
+use ts_rs::TS;
 
 use crate::domain::model::*;
 use crate::domain::progress::{breakdown, increment_scope};
@@ -91,6 +93,7 @@ pub fn delete_increment(conn: &Connection, id: i64) -> AppResult<()> {
     reset_baseline(conn, id)?;
     conn.execute("DELETE FROM snapshots WHERE increment_id = ?1", [id])?;
     conn.execute("DELETE FROM sync_state WHERE increment_id = ?1", [id])?;
+    conn.execute("DELETE FROM sync_log WHERE increment_id = ?1", [id])?;
     conn.execute("DELETE FROM increments WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -173,6 +176,7 @@ pub fn epic_keys(conn: &Connection, increment_id: i64) -> AppResult<Vec<String>>
 /// epic but are left out of the increment snapshot — and unplanned work
 /// found in the increment's sprints. `increment_sprint_ids` are the sprints
 /// the increment runs in; `new_baseline` is frozen when given.
+#[allow(clippy::too_many_arguments)]
 pub fn save_sync_result(
     conn: &mut Connection,
     increment_id: i64,
@@ -528,9 +532,84 @@ pub fn clear_all_data(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(
         "DELETE FROM issue_sprints; DELETE FROM status_events; DELETE FROM issues;
          DELETE FROM epics; DELETE FROM sprints; DELETE FROM snapshots; DELETE FROM sync_state;
-         DELETE FROM increment_sprints; DELETE FROM baseline_items; DELETE FROM baselines;",
+         DELETE FROM increment_sprints; DELETE FROM baseline_items; DELETE FROM baselines;
+         DELETE FROM sync_log;",
     )?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Sync log
+// ---------------------------------------------------------------------------
+
+/// Entries kept in the sync log; older ones are dropped.
+const SYNC_LOG_KEEP: i64 = 200;
+
+/// One sync, as recorded in the sync log.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SyncLogEntry {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub increment_name: String,
+    pub started_at: DateTime<Utc>,
+    #[ts(type = "number")]
+    pub duration_ms: i64,
+    /// "ok", "failed" or "cancelled".
+    pub outcome: String,
+    pub message: String,
+    pub warnings: Vec<String>,
+}
+
+pub fn log_sync(
+    conn: &Connection,
+    increment_id: i64,
+    started_at: DateTime<Utc>,
+    duration_ms: i64,
+    outcome: &str,
+    message: &str,
+    warnings: &[String],
+) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO sync_log(increment_id, started_at, duration_ms, outcome, message, warnings)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            increment_id,
+            started_at.to_rfc3339(),
+            duration_ms,
+            outcome,
+            message,
+            serde_json::to_string(&warnings)?
+        ],
+    )?;
+    conn.execute(
+        "DELETE FROM sync_log WHERE id <= (SELECT MAX(id) FROM sync_log) - ?1",
+        [SYNC_LOG_KEEP],
+    )?;
+    Ok(())
+}
+
+/// The latest syncs, newest first.
+pub fn sync_log(conn: &Connection, limit: u32) -> AppResult<Vec<SyncLogEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT l.id, COALESCE(i.name, '(deleted increment)'), l.started_at, l.duration_ms, l.outcome,
+                l.message, l.warnings
+         FROM sync_log l LEFT JOIN increments i ON i.id = l.increment_id
+         ORDER BY l.id DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([limit], |row| {
+        Ok(SyncLogEntry {
+            id: row.get(0)?,
+            increment_name: row.get(1)?,
+            started_at: parse_dt_col(row.get::<_, String>(2)?),
+            duration_ms: row.get(3)?,
+            outcome: row.get(4)?,
+            message: row.get(5)?,
+            warnings: serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default(),
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 fn parse_date_col(s: String) -> NaiveDate {
@@ -549,6 +628,20 @@ mod tests {
     use crate::domain::model::test_support::*;
     use crate::domain::model::StatusCategory::*;
     use crate::store::db::open_in_memory;
+
+    #[test]
+    fn logs_each_sync_newest_first() {
+        let conn = open_in_memory().unwrap();
+        let inc = upsert_increment(&conn, None, "Increment 25", "x", date(2026, 1, 5), date(2026, 3, 27)).unwrap();
+        log_sync(&conn, inc.id, dt(2026, 1, 6), 1200, "ok", "3 epics", &["w".to_string()]).unwrap();
+        log_sync(&conn, inc.id, dt(2026, 1, 7), 300, "cancelled", "Sync cancelled", &[]).unwrap();
+        let log = sync_log(&conn, 10).unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!((log[0].outcome.as_str(), log[1].outcome.as_str()), ("cancelled", "ok"));
+        assert_eq!((log[1].message.as_str(), log[1].duration_ms), ("3 epics", 1200));
+        assert_eq!(log[1].warnings, vec!["w"]);
+        assert_eq!(log[0].increment_name, "Increment 25");
+    }
 
     #[test]
     fn round_trips_a_sync_result() {

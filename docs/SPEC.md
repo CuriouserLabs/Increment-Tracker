@@ -5,6 +5,13 @@ A desktop app (Tauri + Rust + React/TypeScript) for engineering teams that plan 
 
 > **"How are we doing on the epics and issues we committed to in this increment?"**
 
+> **Revised after the 2026 review.** Sections 2, 4, 5, 8, 10 and 11 describe the app as
+> it is now: increment scope and a frozen baseline, one progress engine with a story-point
+> or item-count basis, a Monte Carlo delivery forecast, the delivery board, the setup
+> guide and adjustable thresholds. The reasoning and the five implementation steps are in
+> [REVIEW_FINDINGS.md](REVIEW_FINDINGS.md); how to use the app is in
+> [USER_GUIDE.md](USER_GUIDE.md).
+
 ---
 
 ## 1. Product Scope
@@ -47,15 +54,24 @@ A desktop app (Tauri + Rust + React/TypeScript) for engineering teams that plan 
 
 ## 2. Information Architecture
 
-Sidebar (5 items — deliberately flat):
+Sidebar (flat; the first four answer the PO's questions, the rest support them):
 
 ```
 ◧ Home          ← the increment dashboard (default screen)
-▤ Epics         ← table of committed epics, drill into epic detail
-▥ Sprints       ← per-sprint completion + spillover (renamed from "Sprint Spillovers")
-⮔ Spillover     ← cross-cutting spillover report (issues AND epics)
-⚙ Settings      ← connection, projects, increments, sync
+▤ Epics         ← every epic in Jira rank order, drill into epic detail
+▥ Sprints       ← commitment per sprint, with a Spillover tab
+⇅ Scope         ← added / removed / re-estimated since the baseline
+⛔ Blockers      ← blocked and ageing work in progress
+◷ What changed  ← the last 7 or 14 days, rebuilt from issue history
+✚ Data health   ← gaps in the Jira data and configuration, with the issues behind them
+⚙ Settings      ← connection, projects, boards, increments, fields, thresholds, sync
 ```
+
+A setup guide (`/setup`) walks a new user through connection → projects → boards →
+fields → increment → first sync; it opens automatically on first run.
+
+The original design had Spillover as its own sidebar item; it is now a tab of Sprints,
+since both are about how sprints went.
 
 Changes from the proposed structure, and why:
 
@@ -65,12 +81,8 @@ Changes from the proposed structure, and why:
   action (switching context). Managing/creating increments lives in Settings.
 - **"Sprints" instead of "Sprint Spillovers"** as a primary section: users also need
   plain sprint completion ("how did Sprint 3 go?"), not only the failure cases.
-- **"Spillover" stays as its own section** because it's the #1 leadership signal and
-  deserves a dedicated, shareable view that aggregates both issue-level (sprint→sprint)
-  and epic-level (increment→increment) spillover, plus carried-forward backlog.
-
-Top bar (persistent): increment selector · last-synced timestamp · Sync button ·
-global filter chips (project, epic owner).
+Top bar (persistent): increment selector · sync progress · Sync / Cancel · the last
+sync's warnings or error, each linking to where it can be fixed.
 
 ---
 
@@ -166,40 +178,59 @@ not "Won't Do"/"Duplicate"/"Cannot Reproduce" (those are *descoped*, removed fro
 numerator and denominator, and listed in a "Descoped" drawer so the scope change is
 visible, not silent).
 
+### Progress basis
+
+Progress is binary — done ÷ total, no partial credit — measured in **story points** when
+at least 70% of the items are estimated (adjustable in Settings → Thresholds), and in
+**item count** otherwise: an epic of unestimated bugs is not 0% done because nobody
+sized them. Unestimated issues get the median estimate of their issue type across the
+increment, flagged as imputed. Screens show both numbers ("58% — 210/362 SP · 40/71
+items") and say which one the percentage is.
+
 ### Epic progress
 
 ```
-epic_progress = Σ sp(i) for done child issues / Σ sp(i) for all child issues
+epic_progress = done ÷ total over the epic's child issues, on the basis above
 ```
 
-Shown with three segments: **Done** (solid) · **In progress** (hatched, status
-category = indeterminate) · **Not started**. Blocked issues (flag or `status in
-configured blocked-statuses`) tint their segment red but stay in their category.
+Every screen gets it from one function (`epic_breakdown`), so an epic never shows two
+percentages. Shown with three segments: **Done** (solid) · **In progress** (hatched) ·
+**Not started**. If an epic has no child issues it stands in for itself (its own SP,
+status and resolution date) and is badged "no breakdown". An epic whose Jira status
+disagrees with its children (closed with open children, or the reverse) is badged.
 
-If an epic has zero child issues, fall back to the epic's own SP and status
-(0% or 100%) and badge it "no breakdown" — that's a planning smell worth surfacing.
-
-### Increment progress
-
-```
-increment_progress = Σ done SP across all committed epics / Σ total SP across all committed epics
-```
-
-SP-weighted, *not* an average of epic percentages — a 100-point epic must matter more
-than a 5-point one. "Committed epics" = the epics matched by the increment JQL at sync
-time; epics that later disappear from the JQL result are kept and badged **Removed
-from plan** rather than silently dropped (scope changes must be visible).
-
-### Expected progress (drives at-risk detection)
+### Increment scope and progress
 
 ```
-expected_progress = clamp((today − increment_start) / (increment_end − increment_start), 0, 1)
-variance = increment_progress − expected_progress
+increment_progress = done ÷ total over the increment scope
+increment scope    = the planned epics' items, minus work done before the increment started
 ```
 
-Linear time expectation — deliberately naive and explainable. Per-epic the same
-formula uses the epic's own start/end dates. (v2 could use historical velocity; v1
-favors a model anyone can recompute mentally.)
+Work an epic finished in an earlier increment belongs to that increment. "Planned
+epics" are the epics matched by the increment JQL; epics that later leave the JQL are
+kept and badged **Removed from plan**, and their work leaves the scope.
+
+### Scope baseline
+
+The scope is frozen at the first sync on or after the increment start (rebuilt from
+created dates and epic-link history when the first sync comes later). Scope change is
+measured against it: items added, removed (descoped, moved out, epic dropped) and
+re-estimated, each listed on the Scope page.
+
+### Delivery forecast and epic status
+
+A Monte Carlo simulation replays the planned work done in each closed sprint of the
+increment (2,000 runs, fixed seed) over the sprints left — the running sprint counts for
+its unexpired share; future sprints come from the boards, else the team's cadence. It
+reports the share of scope done by the end in 85% and 50% of runs, the chance of
+finishing everything, and finish dates. It needs two closed sprints.
+
+Each planned epic gets one **delivery status** used everywhere: epics are burned down
+in Jira rank order (the PO's priority), giving each a chance of meeting its target (its
+end date, else the increment end): **On track** at ≥ 85%, **At risk** at ≥ 50%, **Off
+track** below. Before the forecast exists, status falls back to progress against elapsed
+time: at risk when it lags by more than 15 points, off track at 30. All four numbers are
+adjustable in Settings → Thresholds.
 
 ### Sprint progress & completion
 
@@ -247,47 +278,46 @@ commitment denominator — otherwise scope-adding sprints look like failing spri
 
 ## 5. Dashboard Design (Home)
 
-Layout — one screen, no scrolling on a 13" laptop, four zones:
+Home answers four questions, top to bottom:
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐
-│  Increment 25 ▾        synced 12 min ago   [Sync]   filters: ⬡ ⬡  │
+│ Increment 25  Sep 7 → Nov 27 · synced 5 min ago  [Copy summary][PDF]│
 ├──────────────┬──────────────┬───────────────┬──────────────────────┤
-│ Progress     │ Pace         │ Spillover     │ Scope                │
-│ 58% (210/362)│ −9% vs plan  │ 31 SP carried │ +14 SP / −8 SP       │
-│ ▓▓▓▓▓░hatch░ │ ⚠ behind     │ ▲ 3 chronic   │ since planning       │
+│ Progress     │ Forecast     │ Scope change  │ Unplanned work       │
+│ 49%          │ 71% by Nov 27│ +21 / −5 SP   │ 15% of the sprints   │
+│ 81/164 SP    │ 85% likely   │ vs 150 at start│                     │
 ├──────────────┴──────────────┴───────────────┴──────────────────────┤
-│  EPIC TIMELINE (Gantt)                                  ~55% height│
-│  Sprint 1 │ Sprint 2 │ Sprint 3 │ Sprint 4 │ Sprint 5 │ Sprint 6   │
-│  ────────────────────────▼ today ──────────────────────────────    │
-│  Epic A (Kasun)   ▓▓▓▓▓▓▓▓▓░░░░░  72%                              │
-│  Epic B (Nadee)   ▓▓▓░░░░░░░░░░░  23% ⚠                            │
-│  Epic C (Ruwan)  ↩▓▓▓▓▓░░░░░░░░░  41% carried over                 │
+│ INSIGHTS (each opens its evidence)                                 │
+├────────────────────────────────────────────────────────────────────┤
+│ [Delivery board | Timeline]          rank order · owner filter     │
+│  OFF TRACK  3  Settlement reports   0%   30 SP  Dec 14 · due Nov 27│
+│  AT RISK    2  Refund workflow     38%   34 SP  Nov 16 · due Nov 27│
+│  ON TRACK   1  Card tokenisation   85%    6 SP  Nov 2  · due Oct 30│
+│  ▸ DONE (1)                                                        │
 ├──────────────────────────────────┬─────────────────────────────────┤
-│  BURN-UP (SP done vs scope vs    │  SPRINT COMPLETION              │
-│  ideal line, by sprint)          │  bars: done vs spilled per      │
-│                                  │  sprint, S1…S6                  │
+│ BURN-UP + forecast band          │ SAY/DO AND VELOCITY             │
+├──────────────────────────────────┼─────────────────────────────────┤
+│ PLANNED VS UNPLANNED per sprint  │ LAST 7 DAYS                     │
 └──────────────────────────────────┴─────────────────────────────────┘
 ```
 
-The chart set (only four, deliberately):
+- **Will we make it?** The Progress and Forecast KPIs, and the burn-up's forecast band.
+- **What's at risk?** Insights and the **delivery board**: planned epics grouped Off
+  track / At risk / On track / Done, in Jira rank order, with work left, forecast finish
+  against the due date, and blocked issues. The timeline tab shows epics that have dates
+  on a real time axis.
+- **What changed?** The Scope change KPI and the last-7-days card.
+- **Why are we slipping?** Unplanned share, **Say/Do and velocity** (committed vs done of
+  committed, labelled with say/do %, plus velocity against its average), and **planned
+  vs unplanned work** per sprint (increment epics / other epics / no epic).
 
-1. **Epic timeline / Gantt** *(the centerpiece)* — one row per epic across the
-   increment's sprint columns; bar position = epic start/end dates, fill = SP done %,
-   a vertical "today" line, owner avatar, risk/carry-over badges. **Why:** it merges
-   the three questions leadership actually asks — what's planned, where are we in
-   time, and how complete is each thing — into one glance. A bar whose fill is well
-   left of the today-line *is* the at-risk visualization.
-2. **Burn-up** (not burn-down) — cumulative done SP per sprint vs an ideal line vs a
-   **total-scope line**. **Why burn-up:** the scope line makes scope creep visible as a
-   rising ceiling; burn-down hides whether you slipped because you slowed down or
-   because scope grew. Reopens show as honest dips.
-3. **Sprint completion comparison** — per closed sprint, a stacked bar: done SP vs
-   spilled SP, with mid-sprint additions as a thin marker. **Why:** trend of the
-   team's commitment reliability; three rising spill bars predict the increment
-   outcome better than any single number.
-4. **KPI strip** (not a chart): Progress %, Pace vs plan, Carried-forward SP, Scope
-   change. Four numbers, each clickable to its detail view.
+Every KPI explains its formula on hover (ⓘ) and opens the page behind it. *Copy summary*
+puts a plain-text status update on the clipboard; *Print / PDF* prints a light one-pager.
+
+Removed in the review: the linear "Pace vs plan" KPI and column (replaced by the
+forecast), the Carried-forward KPI (on the Spillover tab), the sprint-span column, and
+the Gantt as centerpiece (it read badly with 60+ undated epics).
 
 Explicitly rejected for v1: pie charts (status pies answer no decision), cumulative
 flow (expert tool, high cognitive load), per-person workload charts (invites misuse as
@@ -413,15 +443,34 @@ never displayed) · auth mode (auto/Bearer/Basic) · *Test connection* button.
 
 **Projects:** multi-select fetched from `/rest/api/2/project` after connecting.
 
-**Increments:** a named list; each = `{ name, jql, start_date, end_date, status }`.
-Dates auto-suggested from epic min/max dates, editable. One increment is "active by
-default" on app open.
+**Team boards:** an increment's sprints are the selected boards' sprints that overlap
+its dates, and all work in them is synced. Without boards, sprints are matched by the
+sprint-name pattern (Advanced).
 
-**Field mapping:** auto-discovered story-points / epic-link / sprint fields shown with
-an override dropdown (instances with multiple "Story Points" fields exist).
+**Increments:** a named list; each = `{ name, jql, start_date, end_date }`. *Suggest from
+boards* proposes the running (or next) increment from the boards' sprints; *Clone* starts
+the next one from an existing one; *Preview* runs the same queries a sync would and shows
+the epics, child issues, epics without children, skipped issues and sprints before saving.
 
-**Advanced:** epic-children JQL clause template · blocked-status names · auto-sync
-interval (default: manual + on-open).
+**Field mapping:** picked by field name from the instance's fields, grouped by type, with
+*Check* counting how many recent issues fill each one in. Auto-discovered on first sync;
+a fallback chain of Story Points fields is supported.
+
+**Definition of done:** descoping resolutions and done-category statuses that aren't
+delivered yet, picked from Jira's own lists.
+
+**Thresholds:** estimate coverage for SP, on-track / at-risk likelihood, lag before at
+risk, ageing days, unplanned-work and spillover warnings. Apply immediately.
+
+**Sync:** sync on open when data is over an hour old, an optional interval, and a log
+of every sync (result, counts, warnings, duration). Cancel stops a sync without changing
+the cache. Errors say what to do (expired token, permissions, bad JQL, VPN).
+
+**Share settings:** export the whole configuration as JSON (no token, no cached data)
+and import it on another machine; increments are matched by name.
+
+**Advanced:** epic-children JQL clause template · blocked-status names · sprint-name
+pattern.
 
 **Credential storage:** PAT goes in the **OS keychain** via the `keyring` crate
 (macOS Keychain, Windows Credential Manager, libsecret on Linux) — never in config
@@ -468,11 +517,14 @@ warnings is the same as none.
 
 | Insight | Rule (all thresholds user-tunable, defaults shown) | Why high-signal |
 |---|---|---|
-| **Epic at risk** | `epic_progress < expected_progress − 15%` AND ≥1 sprint elapsed AND remaining SP > team's median sprint throughput for remaining sprints | Catches "quietly behind" before the last sprint |
+| **Epic off track** | The epic's delivery status is Off track AND ≥1 sprint elapsed | Catches "quietly behind" before the last sprint |
+| **Increment off track** | 85% of forecast runs finish less than 85% of the scope by the end | One headline projection, recomputed per sync |
+| **Unplanned work** | Last closed sprint's unplanned share > 30% | Explains why planned work slips |
 | **Sprint spillover warning** | Last closed sprint `spillover_rate > 25%`, or same issue spilled ≥2 sprints | Chronic spill is the strongest predictor of increment miss |
-| **Increment off track** | Projected finish (done SP + remaining sprints × median done-SP/sprint) < 85% of scope | One headline projection, recomputed per sync |
-| **Owner bottleneck** | One owner holds >40% of remaining SP across ≥2 at-risk epics | Framed as WIP/load problem ("consider rebalancing"), never as performance |
-| **Data quality** | >30% imputed SP, or epics with no children, or unmapped fields | Bad inputs silently corrupt every number above |
+| **Owner bottleneck** | One owner holds >40% of remaining work across ≥2 at-risk epics | Framed as WIP/load problem ("consider rebalancing"), never as performance |
+| **Data quality** | Too few estimates, >30% imputed SP, epics with no children, or epic status mismatches | Bad inputs silently corrupt every number above |
+
+Each card links to its evidence (the epic, the sprint, Spillover, Data health).
 
 No OS push notifications in v1 (deferred): a reporting tool interrupting people
 breeds resentment and gets disabled; the insight badge on app open is enough.
@@ -481,21 +533,30 @@ breeds resentment and gets disabled; the insight badge on app open is enough.
 
 ## 11. Data Model Outline (SQLite)
 
+Schema version 6 (`PRAGMA user_version`); migrations in `store/db.rs`.
+
 ```sql
-connections(id, base_url, username, auth_mode)            -- PAT in OS keychain, keyed by id
+settings(key, value)                                      -- JSON values; PAT in OS keychain
 increments(id, name, jql, start_date, end_date, is_active)
-epics(id, key, increment_id, name, owner, sp, start_date, end_date,
-      status_category, carried_from_increment, removed_from_plan, synced_at)
-issues(id, key, epic_id, summary, sp, sp_imputed, status, status_category,
-       resolution, blocked, current_sprint_id, synced_at)
-sprints(id, jira_id, name, state, start_date, end_date, board_id)
-issue_sprints(issue_id, sprint_id, was_committed, added_mid_sprint,
+epics(increment_id, key, name, owner, sp, start_date, end_date, status_category,
+      carried_from, resolved_at, rank, removed_from_plan)  -- PK (increment_id, key)
+issues(increment_id, key, epic_key, origin, issue_type, summary, sp, effective_sp,
+       sp_imputed, status, status_category, resolution, descoped, blocked, assignee,
+       created, done_at, reopened, current_sprint_id, spill_count)
+sprints(id, name, state, start_date, end_date, complete_date, board_id)
+increment_sprints(increment_id, sprint_id)                -- the sprints it runs in
+issue_sprints(increment_id, issue_key, sprint_id, was_committed, added_mid_sprint,
               done_at_close)                              -- spillover backbone
-status_events(issue_id, from_category, to_category, at)   -- burn-up + reopen detection
+status_events(increment_id, issue_key, from_category, to_category, at)
 snapshots(increment_id, taken_at, done_sp, scope_sp, in_progress_sp)
-                                                          -- per-sync trend points
-sync_state(increment_id, last_full_sync, last_incremental_watermark)
+baselines(increment_id, taken_at)
+baseline_items(increment_id, key, epic_key, summary, sp)  -- scope at increment start
+sync_state(increment_id, last_full_sync, warnings)
+sync_log(id, increment_id, started_at, duration_ms, outcome, message, warnings)
 ```
+
+Each sync replaces an increment's issues wholesale (there is no incremental sync), so
+two increments that share an epic keep their own copies.
 
 `issue_sprints` + `status_events` are the two tables everything interesting derives
 from; both are populated from the changelog during sync, so queries never re-parse

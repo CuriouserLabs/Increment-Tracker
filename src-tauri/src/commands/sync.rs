@@ -2,12 +2,13 @@
 //! domain mapping → SQLite, emitting `sync://progress` events throughout.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use tauri::{AppHandle, Emitter, State};
 
-use crate::domain::model::{DoneDefinition, Sprint, SprintState, WorkOrigin};
+use crate::domain::model::{DoneDefinition, Increment, Sprint, SprintState, WorkOrigin};
 use crate::domain::sprint_naming::SprintNaming;
 use crate::domain::{mapper, progress, scope};
 use crate::error::{AppError, AppResult};
@@ -19,7 +20,7 @@ use crate::store::cache;
 use crate::AppState;
 
 use super::settings::{ensure_epic_jql, DEFAULT_BLOCKED_STATUSES};
-use super::types::{BoardRef, SyncProgress, SyncSummary};
+use super::types::{BoardRef, IncrementInput, IncrementPreview, JqlSampleIssue, SyncProgress, SyncSummary};
 use super::{build_client, load_connection_config, load_json_setting};
 
 const EPIC_KEY_CHUNK: usize = 50;
@@ -36,12 +37,58 @@ fn emit_progress(app: &AppHandle, stage: &str, detail: String) {
     );
 }
 
+/// Sync an increment and record the outcome in the sync log.
 #[tauri::command]
 pub async fn sync_increment(
     app: AppHandle,
     state: State<'_, AppState>,
     increment_id: i64,
 ) -> AppResult<SyncSummary> {
+    state.sync_cancel.store(false, Ordering::Relaxed);
+    let started_at = Utc::now();
+    let result = run_sync(app, state.clone(), increment_id).await;
+    let (outcome, message, warnings) = match &result {
+        Ok(s) => (
+            "ok",
+            format!(
+                "{} epics · {} issues ({} unplanned) · {} sprints",
+                s.epics, s.issues, s.unplanned_issues, s.sprints
+            ),
+            s.warnings.clone(),
+        ),
+        Err(e @ AppError::Cancelled) => ("cancelled", e.user_message(), vec![]),
+        Err(e) => ("failed", e.user_message(), vec![]),
+    };
+    let duration_ms = (Utc::now() - started_at).num_milliseconds();
+    // Best effort: failing to write the log must not hide the sync's outcome.
+    let conn = state.db.lock().unwrap();
+    let _ = cache::log_sync(&conn, increment_id, started_at, duration_ms, outcome, &message, &warnings);
+    result
+}
+
+/// The latest syncs, newest first.
+#[tauri::command]
+pub fn get_sync_log(state: State<'_, AppState>) -> AppResult<Vec<cache::SyncLogEntry>> {
+    let conn = state.db.lock().unwrap();
+    cache::sync_log(&conn, 30)
+}
+
+/// Ask a running sync to stop at its next step. Nothing it fetched is saved:
+/// the cache is only written at the very end.
+#[tauri::command]
+pub fn cancel_sync(state: State<'_, AppState>) {
+    state.sync_cancel.store(true, Ordering::Relaxed);
+}
+
+fn check_cancel(state: &State<'_, AppState>) -> AppResult<()> {
+    if state.sync_cancel.load(Ordering::Relaxed) {
+        Err(AppError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64) -> AppResult<SyncSummary> {
     let started = Instant::now();
     let mut warnings: Vec<String> = Vec::new();
 
@@ -120,6 +167,7 @@ pub async fn sync_increment(
 
     emit_progress(&app, "statuses", "Loading workflow statuses…".into());
     let statuses = mapper::build_status_categories(&client.statuses().await?, &done.not_done_statuses);
+    check_cancel(&state)?;
 
     // -- Epics ---------------------------------------------------------------
     emit_progress(&app, "epics", "Fetching epics…".into());
@@ -169,6 +217,8 @@ pub async fn sync_increment(
         .collect();
     let wanted: HashSet<&str> = planned_keys.iter().chain(&removed_keys).copied().collect();
 
+    check_cancel(&state)?;
+
     // -- Child issues (one query for all epics, chunked) ---------------------
     let mut issue_fields: Vec<&str> =
         vec!["summary", "issuetype", "status", "resolution", "assignee", "created", "parent"];
@@ -193,6 +243,7 @@ pub async fn sync_increment(
         })
         .await?;
         child_dtos.extend(outcome.issues);
+        check_cancel(&state)?;
     }
     for chunk in removed_keys.chunks(EPIC_KEY_CHUNK) {
         emit_progress(&app, "issues", "Fetching issues of epics removed from the plan…".into());
@@ -211,7 +262,8 @@ pub async fn sync_increment(
     // A custom children clause can match the same issue more than once.
     let mut seen: HashSet<String> = HashSet::new();
     child_dtos.retain(|d| seen.insert(d.key.clone()));
-    let mut history_failed = complete_changelogs(&app, &client, &mut child_dtos).await;
+    let mut history_failed = complete_changelogs(&app, &client, &mut child_dtos, &state.sync_cancel).await;
+    check_cancel(&state)?;
 
     let mut mapped_issues: Vec<mapper::MappedIssue> = Vec::new();
     let mut dropped: Vec<String> = Vec::new();
@@ -258,6 +310,8 @@ pub async fn sync_increment(
         scope::increment_sprint_ids(&increment, board_sprints, None)
     };
 
+    check_cancel(&state)?;
+
     // -- Everything else in those sprints (unplanned work) ----------------------
     let mut unplanned = 0usize;
     if !increment_sprint_ids.is_empty() {
@@ -278,7 +332,7 @@ pub async fn sync_increment(
                     .into_iter()
                     .filter(|d| seen.insert(d.key.clone()))
                     .collect();
-                history_failed.extend(complete_changelogs(&app, &client, &mut extra).await);
+                history_failed.extend(complete_changelogs(&app, &client, &mut extra, &state.sync_cancel).await);
                 for dto in &extra {
                     let (epic_key, origin) = classify_sprint_issue(dto, &mapping, &wanted);
                     let mut m = mapper::map_issue(dto, &epic_key, &mapping, &statuses, &blocked, &done);
@@ -324,6 +378,8 @@ pub async fn sync_increment(
         }
     });
 
+    check_cancel(&state)?;
+
     // -- Persist ----------------------------------------------------------------
     emit_progress(&app, "store", "Saving to local cache…".into());
     let sprint_list: Vec<Sprint> = sprints.into_values().collect();
@@ -355,7 +411,12 @@ pub async fn sync_increment(
 
 /// Replace changelogs that Jira cut short with the full history. Returns the
 /// keys whose history couldn't be loaded.
-async fn complete_changelogs(app: &AppHandle, client: &JiraClient, dtos: &mut [IssueDto]) -> Vec<String> {
+async fn complete_changelogs(
+    app: &AppHandle,
+    client: &JiraClient,
+    dtos: &mut [IssueDto],
+    cancel: &AtomicBool,
+) -> Vec<String> {
     let truncated: Vec<usize> = dtos
         .iter()
         .enumerate()
@@ -364,6 +425,9 @@ async fn complete_changelogs(app: &AppHandle, client: &JiraClient, dtos: &mut [I
         .collect();
     let mut failed: Vec<String> = Vec::new();
     for (n, &idx) in truncated.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         emit_progress(
             app,
             "history",
@@ -451,15 +515,15 @@ fn classify_sprint_issue(dto: &IssueDto, mapping: &FieldMapping, wanted: &HashSe
     }
 }
 
-/// JQL for the children of `keys` (comma-separated epic keys). Without a
-/// configured template it matches both linking models — Data Center's Epic
-/// Link and Cloud's `parent` — because a project set can mix the two.
 /// The epic query ordered by Jira rank; `None` when the increment's JQL
 /// already sets an order, which then stands.
 fn rank_ordered(jql: &str) -> Option<String> {
     (!jql.to_lowercase().contains("order by")).then(|| format!("{jql} ORDER BY Rank ASC"))
 }
 
+/// JQL for the children of `keys` (comma-separated epic keys). Without a
+/// configured template it matches both linking models — Data Center's Epic
+/// Link and Cloud's `parent` — because a project set can mix the two.
 fn children_jql(template: Option<&str>, has_epic_link: bool, keys: &str) -> String {
     match template {
         Some(t) => t.replace("{keys}", keys),
@@ -488,6 +552,105 @@ fn resolve_epic_key(dto: &IssueDto, mapping: &FieldMapping, wanted: &HashSet<&st
         .flatten()
         .find(|k| wanted.contains(k))
         .map(String::from)
+}
+
+/// Dry run of an increment definition: the epics its JQL matches, what the
+/// children query finds under them, and the sprints it would run in — the
+/// same queries a sync makes, without history or saving anything.
+#[tauri::command]
+pub async fn preview_increment(state: State<'_, AppState>, input: IncrementInput) -> AppResult<IncrementPreview> {
+    let (cfg, mapping, clause, boards, naming) = {
+        let conn = state.db.lock().unwrap();
+        let mapping: Option<FieldMapping> = load_json_setting(&conn, super::KEY_FIELD_MAPPING)?;
+        let clause = crate::store::db::get_setting(&conn, super::KEY_EPIC_CHILDREN_CLAUSE)?
+            .filter(|c| !c.trim().is_empty());
+        let boards: Vec<BoardRef> = load_json_setting(&conn, super::KEY_BOARDS)?.unwrap_or_default();
+        let naming: SprintNaming = load_json_setting(&conn, super::KEY_SPRINT_NAMING)?.unwrap_or_default();
+        (load_connection_config(&conn)?, mapping, clause, boards, naming)
+    };
+    let client = build_client(&cfg)?;
+    let mapping = match mapping {
+        Some(m) if m.is_usable() => m,
+        _ => crate::jira::fields::discover(&client.fields().await?),
+    };
+
+    let (epic_jql, notice) = ensure_epic_jql(&input.jql);
+    let epics = search::search_all(&client, &epic_jql, &["summary"], false, |_, _| {}).await?;
+    let keys: Vec<&str> = epics.issues.iter().map(|e| e.key.as_str()).collect();
+    let wanted: HashSet<&str> = keys.iter().copied().collect();
+
+    let mut fields: Vec<&str> = vec!["parent", "issuetype"];
+    for f in [&mapping.sprint, &mapping.epic_link].into_iter().flatten() {
+        fields.push(f);
+    }
+    let mut children: Vec<IssueDto> = Vec::new();
+    for chunk in keys.chunks(EPIC_KEY_CHUNK) {
+        let jql = children_jql(clause.as_deref(), mapping.epic_link.is_some(), &chunk.join(", "));
+        children.extend(search::search_all(&client, &jql, &fields, false, |_, _| {}).await?.issues);
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    children.retain(|d| seen.insert(d.key.clone()));
+    let owners: Vec<Option<String>> = children.iter().map(|d| resolve_epic_key(d, &mapping, &wanted)).collect();
+    let with_children: HashSet<&str> = owners.iter().flatten().map(String::as_str).collect();
+
+    let increment = Increment {
+        id: input.id.unwrap_or(0),
+        name: input.name.clone(),
+        jql: input.jql.clone(),
+        start_date: input.start_date,
+        end_date: input.end_date,
+        is_active: false,
+    };
+    let (candidates, by_name) = if boards.is_empty() {
+        let refs: Vec<Sprint> = children
+            .iter()
+            .flat_map(|d| mapper::parse_sprint_field(mapping.sprint.as_ref().and_then(|id| d.fields.get(id))))
+            .map(|r| mapper::sprint_from_ref(&r))
+            .collect();
+        (refs, true)
+    } else {
+        let mut all: Vec<Sprint> = Vec::new();
+        for b in &boards {
+            all.extend(
+                client
+                    .board_sprints(b.id)
+                    .await?
+                    .into_iter()
+                    .map(sprint_from_dto)
+                    .filter(|s| s.board_id.is_none_or(|id| id == b.id)),
+            );
+        }
+        (all, false)
+    };
+    let ids = scope::increment_sprint_ids(&increment, candidates.clone(), by_name.then_some(&naming));
+    let mut sprints: Vec<&Sprint> = ids
+        .iter()
+        .filter_map(|id| candidates.iter().find(|s| s.id == *id))
+        .collect();
+    sprints.sort_by_key(|s| s.start_date);
+
+    Ok(IncrementPreview {
+        epics: keys.len() as u32,
+        epic_sample: epics
+            .issues
+            .iter()
+            .take(8)
+            .map(|e| JqlSampleIssue {
+                key: e.key.clone(),
+                summary: e.fields.get("summary").and_then(|s| s.as_str()).unwrap_or_default().to_string(),
+            })
+            .collect(),
+        child_issues: owners.iter().filter(|o| o.is_some()).count() as u32,
+        childless_epics: keys
+            .iter()
+            .filter(|k| !with_children.contains(*k))
+            .map(|k| k.to_string())
+            .collect(),
+        dropped_issues: owners.iter().filter(|o| o.is_none()).count() as u32,
+        sprints: sprints.iter().map(|s| s.name.clone()).collect(),
+        sprint_source: if by_name { "names" } else { "boards" }.into(),
+        notice,
+    })
 }
 
 fn sample(keys: &[impl AsRef<str>]) -> String {

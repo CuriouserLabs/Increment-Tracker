@@ -9,6 +9,7 @@ import type { Issue } from "@/api/types";
 import { Badge } from "@/components/Badge";
 import { DeliveryChip, deliveryTitle, finishLabel } from "@/components/DeliveryChip";
 import { IssueTable } from "@/components/IssueTable";
+import { ListHeader } from "@/components/ListHeader";
 import { BreakdownBar, breakdownExplanation } from "@/components/ProgressBar";
 import { fmtAmount, fmtDate, fmtDateLong, fmtSp } from "@/lib/format";
 import { openInJira } from "@/lib/jira";
@@ -123,7 +124,7 @@ export function EpicDetailPage() {
 
       {groups.map((g) => (
         <div className="card mb" key={g.title} style={{ padding: 0 }}>
-          <h3 style={{ padding: "12px 16px 0" }}>{g.title}</h3>
+          <ListHeader title={g.title} keys={g.issues.map((i) => i.key)} />
           <IssueTable issues={g.issues} sprints={data.sprints} onOpen={open} />
         </div>
       ))}

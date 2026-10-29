@@ -420,3 +420,52 @@ details.drawer summary { cursor: pointer; color: var(--text-dim); font-size: 13p
   from { opacity: 0; transform: translateY(6px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
+
+/* ------------------------------------------------------- settings, setup */
+
+.field-grid { display: grid; grid-template-columns: 190px 1fr; gap: 12px 14px; align-items: start; }
+.field-grid > label { color: var(--text-dim); font-size: 13px; padding-top: 7px; }
+
+.list-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px 0; }
+.list-head h3 { margin: 0; }
+
+.sync-outcome { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; }
+.sync-outcome.ok { color: var(--good); }
+.sync-outcome.failed { color: var(--bad); }
+.sync-outcome.cancelled { color: var(--text-faint); }
+
+.setup { display: grid; grid-template-columns: 230px 1fr; gap: 20px; align-items: start; }
+.setup-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.setup-step {
+  width: 100%; display: flex; align-items: center; gap: 10px; text-align: left;
+  background: none; border: 1px solid transparent; border-radius: 8px;
+  color: var(--text-dim); padding: 8px 10px; cursor: pointer;
+}
+.setup-step:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.setup-step:disabled { opacity: 0.45; cursor: default; }
+.setup-step.active { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+.setup-step .mark {
+  width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); font-size: 12px;
+}
+.setup-step.done .mark { background: var(--good-soft); color: var(--good); border-color: var(--good); }
+
+/* ----------------------------------------------------------------- print */
+
+@media print {
+  :root {
+    --bg: #ffffff;
+    --bg-raised: #ffffff;
+    --bg-hover: #f3f4f6;
+    --border: #d4d7de;
+    --text: #111318;
+    --text-dim: #3f4654;
+    --text-faint: #6b7280;
+  }
+  html, body, #root, .app-shell, .main { height: auto; display: block; }
+  .sidebar, .topbar, .no-print, .btn, .tabs { display: none !important; }
+  .content { overflow: visible; padding: 0; }
+  .card, .kpi, .insight { break-inside: avoid; }
+  details.drawer { display: block; }
+}

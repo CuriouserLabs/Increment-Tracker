@@ -38,6 +38,9 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     if version < 5 {
         conn.execute_batch(MIGRATE_V5)?;
     }
+    if version < 6 {
+        conn.execute_batch(MIGRATE_V6)?;
+    }
     Ok(())
 }
 
@@ -240,6 +243,22 @@ const MIGRATE_V5: &str = r#"
             COMMIT;
 "#;
 
+/// v6: a log of every sync — when, how long, and how it went.
+const MIGRATE_V6: &str = r#"
+            BEGIN;
+            CREATE TABLE sync_log (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                increment_id INTEGER NOT NULL,
+                started_at   TEXT NOT NULL,
+                duration_ms  INTEGER NOT NULL,
+                outcome      TEXT NOT NULL,
+                message      TEXT NOT NULL,
+                warnings     TEXT NOT NULL DEFAULT '[]'
+            );
+            PRAGMA user_version = 6;
+            COMMIT;
+"#;
+
 pub fn get_setting(conn: &Connection, key: &str) -> AppResult<Option<String>> {
     let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
     let mut rows = stmt.query([key])?;
@@ -291,7 +310,7 @@ mod tests {
         assert_eq!(count("epics"), 0, "cache rebuilt on next sync");
         assert_eq!(count("sync_state"), 0, "increment shows as not yet synced");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
 
         // The same epic can now be cached for two increments.
         conn.execute_batch(

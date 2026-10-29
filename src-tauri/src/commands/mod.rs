@@ -24,6 +24,8 @@ pub const KEY_EPIC_CHILDREN_CLAUSE: &str = "epic_children_clause";
 pub const KEY_SPRINT_NAMING: &str = "sprint_naming";
 pub const KEY_DONE_DEFINITION: &str = "done_definition";
 pub const KEY_BOARDS: &str = "boards";
+pub const KEY_THRESHOLDS: &str = "thresholds";
+pub const KEY_SYNC_PREFS: &str = "sync_prefs";
 
 pub fn load_connection_config(conn: &Connection) -> AppResult<ConnectionConfig> {
     let raw = db::get_setting(conn, KEY_CONNECTION)?

@@ -5,10 +5,12 @@ import type { DoneDefinition } from "./DoneDefinition";
 import type { FieldMapping } from "./FieldMapping";
 import type { Increment } from "./Increment";
 import type { SprintNaming } from "./SprintNaming";
+import type { SyncPrefs } from "./SyncPrefs";
+import type { Thresholds } from "./Thresholds";
 
 export type SettingsView = { connection: ConnectionView | null, fieldMapping: FieldMapping | null, projects: Array<string>, blockedStatuses: Array<string>, epicChildrenClause: string | null, sprintNaming: SprintNaming, doneDefinition: DoneDefinition, 
 /**
  * Boards whose sprints define each increment's sprints; empty = use the
  * sprint-name convention.
  */
-boards: Array<BoardRef>, increments: Array<Increment>, activeIncrementId: number | null, };
+boards: Array<BoardRef>, thresholds: Thresholds, syncPrefs: SyncPrefs, increments: Array<Increment>, activeIncrementId: number | null, };

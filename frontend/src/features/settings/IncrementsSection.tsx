@@ -1,5 +1,7 @@
 // Increment definitions: name + JQL + dates. JQL is the configurability
-// mechanism — Validate runs it against Jira and previews matched epics.
+// mechanism — Preview runs the same queries a sync would and shows what the
+// increment picks up before it's saved. New increments can be suggested from
+// the team's board sprints or cloned from the previous one.
 
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -7,55 +9,84 @@ import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { keys, useSaveIncrement } from "@/api/queries";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import type { Increment, JqlValidation, SettingsView } from "@/api/types";
+import type { Increment, IncrementInput, IncrementPreview, SettingsView } from "@/api/types";
+import { cloneIncrement, jqlFor } from "@/lib/increments";
 
-const JQL_TEMPLATE = (projects: string[], name: string) =>
-  `project in (${projects.length ? projects.join(", ") : "ABC"}) AND fixVersion = "${name || "Increment 25"}"`;
+type Draft = IncrementInput;
 
 export function IncrementsSection({ settings }: { settings: SettingsView }) {
   const qc = useQueryClient();
   const save = useSaveIncrement();
-  const [editing, setEditing] = useState<Partial<Increment> | null>(null);
-  const [validation, setValidation] = useState<JqlValidation | null>(null);
+  const [editing, setEditing] = useState<Draft | null>(null);
+  const [preview, setPreview] = useState<IncrementPreview | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Increment | null>(null);
 
+  const edit = (draft: Draft | null, why: string | null = null) => {
+    setEditing(draft);
+    setPreview(null);
+    setError(null);
+    setNote(why);
+  };
+
   const startNew = () =>
-    setEditing({
+    edit({
+      id: null,
       name: "",
-      jql: JQL_TEMPLATE(settings.projects, ""),
+      jql: jqlFor("Increment 1", settings.increments, settings.projects),
       startDate: new Date().toISOString().slice(0, 10),
       endDate: new Date(Date.now() + 90 * 86400_000).toISOString().slice(0, 10),
     });
 
-  const validate = async () => {
-    if (!editing?.jql) return;
-    setBusy(true);
+  const run = async (label: string, task: () => Promise<void>) => {
+    setBusy(label);
     setError(null);
     try {
-      setValidation(await api.validateJql(editing.jql));
+      await task();
     } catch (e) {
       setError(String(e));
-      setValidation(null);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
+
+  const suggest = () =>
+    run("suggest", async () => {
+      const s = await api.suggestIncrement();
+      if (!s) {
+        setError(
+          settings.boards.length === 0
+            ? "Pick the team's boards first: the suggestion comes from their sprints."
+            : "The selected boards have no running or upcoming sprints to suggest from.",
+        );
+        return;
+      }
+      edit(
+        {
+          id: null,
+          name: s.name,
+          jql: jqlFor(s.name, settings.increments, settings.projects),
+          startDate: s.startDate,
+          endDate: s.endDate,
+        },
+        `Suggested from the sprints ${s.sprints.join(", ")}. Check the JQL matches your plan, then Preview.`,
+      );
+    });
+
+  const runPreview = () =>
+    editing &&
+    run("preview", async () => {
+      setPreview(await api.previewIncrement(editing));
+    });
 
   const submit = async () => {
     if (!editing?.name || !editing.jql || !editing.startDate || !editing.endDate) return;
     setError(null);
     try {
-      await save.mutateAsync({
-        id: editing.id ?? null,
-        name: editing.name,
-        jql: editing.jql,
-        startDate: editing.startDate,
-        endDate: editing.endDate,
-      });
-      setEditing(null);
-      setValidation(null);
+      await save.mutateAsync(editing);
+      edit(null);
     } catch (e) {
       setError(String(e));
     }
@@ -80,8 +111,15 @@ export function IncrementsSection({ settings }: { settings: SettingsView }) {
             {inc.startDate} → {inc.endDate}
           </span>
           <span className="spacer" style={{ flex: 1 }} />
-          <button className="btn secondary small" onClick={() => { setEditing(inc); setValidation(null); }}>
+          <button className="btn secondary small" onClick={() => edit({ ...inc })}>
             Edit
+          </button>
+          <button
+            className="btn secondary small"
+            title="Start the next increment from this one: next name, renamed JQL, dates right after it"
+            onClick={() => edit(cloneIncrement(inc), `Cloned from ${inc.name}. Adjust the dates if needed, then Preview.`)}
+          >
+            Clone
           </button>
           <button className="btn danger small" onClick={() => setPendingDelete(inc)}>
             Delete
@@ -94,65 +132,62 @@ export function IncrementsSection({ settings }: { settings: SettingsView }) {
 
       {editing ? (
         <div className="mt">
+          {note && <div className="notice-banner mb">{note}</div>}
           {error && <div className="error-banner">{error}</div>}
           <div className="form-grid">
             <label>Name</label>
             <input
               className="input"
               placeholder="Increment 25"
-              value={editing.name ?? ""}
+              value={editing.name}
               onChange={(e) => setEditing({ ...editing, name: e.target.value })}
             />
             <label>Epic JQL</label>
             <textarea
               className="textarea"
-              value={editing.jql ?? ""}
+              value={editing.jql}
               onChange={(e) => setEditing({ ...editing, jql: e.target.value })}
             />
             <label>Start date</label>
             <input
               className="input"
               type="date"
-              value={editing.startDate ?? ""}
+              value={editing.startDate}
               onChange={(e) => setEditing({ ...editing, startDate: e.target.value })}
             />
             <label>End date</label>
             <input
               className="input"
               type="date"
-              value={editing.endDate ?? ""}
+              value={editing.endDate}
               onChange={(e) => setEditing({ ...editing, endDate: e.target.value })}
             />
           </div>
 
-          {validation && (
-            <div className="notice-banner mt">
-              Matches <strong>{validation.total}</strong> epic(s).{" "}
-              {validation.notice && <em>{validation.notice} </em>}
-              {validation.sample.length > 0 && (
-                <span className="faint">
-                  e.g. {validation.sample.map((s) => s.key).join(", ")}
-                </span>
-              )}
-            </div>
-          )}
+          {preview && <PreviewSummary preview={preview} />}
 
           <div className="row mt">
-            <button className="btn secondary" onClick={validate} disabled={busy || !editing.jql}>
-              {busy ? "Validating…" : "Validate JQL"}
+            <button className="btn secondary" onClick={runPreview} disabled={busy != null || !editing.jql}>
+              {busy === "preview" ? "Checking Jira…" : "Preview"}
             </button>
             <button className="btn" onClick={submit} disabled={save.isPending}>
               Save increment
             </button>
-            <button className="btn secondary" onClick={() => { setEditing(null); setValidation(null); }}>
+            <button className="btn secondary" onClick={() => edit(null)}>
               Cancel
             </button>
           </div>
         </div>
       ) : (
-        <button className="btn mt" onClick={startNew}>
-          + New increment
-        </button>
+        <div className="row mt">
+          <button className="btn" onClick={suggest} disabled={busy != null}>
+            {busy === "suggest" ? "Reading the boards…" : "Suggest from boards"}
+          </button>
+          <button className="btn secondary" onClick={startNew}>
+            + Blank increment
+          </button>
+          {error && <span className="faint" style={{ color: "var(--warn)" }}>{error}</span>}
+        </div>
       )}
 
       <ConfirmDialog
@@ -169,6 +204,37 @@ export function IncrementsSection({ settings }: { settings: SettingsView }) {
         onConfirm={remove}
         onCancel={() => setPendingDelete(null)}
       />
+    </div>
+  );
+}
+
+function PreviewSummary({ preview: p }: { preview: IncrementPreview }) {
+  const problems = p.epics === 0 || p.childlessEpics.length > 0 || p.droppedIssues > 0 || p.sprints.length === 0;
+  return (
+    <div className={`${problems ? "notice-banner" : "card"} mt`} style={{ fontSize: 13 }}>
+      <div>
+        <strong>{p.epics}</strong> epic(s) · <strong>{p.childIssues}</strong> child issue(s)
+        {p.notice && <em> · {p.notice}</em>}
+      </div>
+      {p.epicSample.length > 0 && (
+        <div className="faint">e.g. {p.epicSample.map((e) => `${e.key} ${e.summary}`).join(" · ")}</div>
+      )}
+      {p.childlessEpics.length > 0 && (
+        <div>
+          {p.childlessEpics.length} epic(s) without child issues: {p.childlessEpics.slice(0, 8).join(", ")}
+          {p.childlessEpics.length > 8 ? ", …" : ""}
+        </div>
+      )}
+      {p.droppedIssues > 0 && (
+        <div>
+          {p.droppedIssues} issue(s) the children query returns don't belong to these epics (often sub-tasks) and
+          will be skipped.
+        </div>
+      )}
+      <div>
+        Sprints ({p.sprintSource === "boards" ? "from the team boards" : "by sprint name"}):{" "}
+        {p.sprints.length > 0 ? p.sprints.join(", ") : <strong>none found</strong>}
+      </div>
     </div>
   );
 }

@@ -6,20 +6,31 @@ sprints) and track delivery through Jira epics. It answers one question fast:
 > **"How are we doing on the epics and issues we committed to in this increment?"**
 
 Built with **Tauri 2** (desktop shell), **Rust** (Jira integration, domain math,
-SQLite cache, keychain auth) and **React + TypeScript** (UI). The full product and
-technical specification lives in [docs/SPEC.md](docs/SPEC.md).
+SQLite cache, keychain auth) and **React + TypeScript** (UI).
+
+- [docs/USER_GUIDE.md](docs/USER_GUIDE.md): setting up a team and reading the dashboard.
+- [docs/SPEC.md](docs/SPEC.md): product and technical specification.
+- [docs/REVIEW_FINDINGS.md](docs/REVIEW_FINDINGS.md): the 2026 review and the five
+  improvement steps.
 
 ## Highlights
 
-- **Increments defined by JQL** — e.g. `project in (ABC, XYZ) AND fixVersion = "Increment 25"`;
-  works with Jira Data Center (Bearer PAT) and Jira Cloud (email + API token), auto-detected.
-- **Binary, SP-weighted progress** — done SP ÷ total SP, no partial credit; in-flight
-  work is shown as a hatched segment, never blended into the number.
-- **Spillover is a first-class signal** — per-sprint commitment vs done at close,
-  chronic offenders (2+ sprints), carried-forward SP, epics carried across increments.
-- **One Gantt, three charts, seven insights max** — epic timeline with a today line,
-  burn-up with a scope line, sprint completion bars, and a hard-capped insight feed.
-- **Local-first** — everything synced is cached in SQLite (instant open, offline-friendly);
+- **Increments defined by JQL**, e.g. `project in (ABC, XYZ) AND fixVersion = "Increment 25"`.
+  Works with Jira Data Center (Bearer PAT) and Jira Cloud (email + API token), auto-detected.
+- **Complete sprint picture:** the team boards' sprints, including work outside the plan,
+  classified as planned, other epic or no epic.
+- **One progress model:** binary done ÷ total, in story points when estimates cover the
+  work and in items when they don't, the same on every screen. Scope is measured against
+  a baseline frozen at the increment start.
+- **Delivery forecast:** a Monte Carlo over the team's throughput gives the share of scope
+  done by the end date, and each epic's chance of meeting its due date in Jira rank order.
+- **PO dashboard:** progress, forecast, scope change and unplanned share; a delivery board;
+  burn-up with a forecast band; say/do and velocity; planned vs unplanned work. Plus
+  Blockers, What changed and Data health pages, a copyable status summary, and print to PDF.
+- **Easy to configure:** a setup guide, field pickers by name, increment preview, suggest
+  and clone, adjustable thresholds, settings import/export, and sync on open or on a timer
+  with a sync log.
+- **Local-first:** everything synced is cached in SQLite (instant open, offline-friendly);
   the PAT lives only in the OS keychain and never touches disk or the frontend.
 
 ## Repository layout
@@ -31,7 +42,7 @@ src-tauri/   Rust backend (Tauri shell, hexagonal-lite architecture)
   src/jira/      adapter: REST client, auth detection, wire DTOs, field discovery
   src/store/     adapter: SQLite cache + OS-keychain secrets
   src/commands/  thin Tauri command handlers
-docs/SPEC.md     product & technical specification
+docs/            spec, user guide, review findings
 ```
 
 Frontend ↔ backend types are generated from the Rust structs via **ts-rs**
@@ -50,8 +61,8 @@ npm install --prefix frontend
 # run the app in dev mode (starts Vite + the Tauri window)
 npm run dev
 
-# backend tests (60 domain/store/mapper tests)
-cargo test --manifest-path src-tauri/Cargo.toml
+# backend tests
+cargo test --lib --manifest-path src-tauri/Cargo.toml
 
 # frontend tests + typecheck + production build
 npm run test --prefix frontend
@@ -67,19 +78,19 @@ npm run build
 
 ## First run
 
-1. **Settings → Jira connection**: base URL, username/email, PAT → *Test connection* → *Save*.
-2. **Settings → Projects**: load and select your projects.
-3. **Settings → Increments**: *New increment* — name it (e.g. "Increment 25"), adjust
-   the suggested JQL, *Validate*, set start/end dates, save.
-4. Press **Sync** in the top bar. The dashboard, epics, sprints and spillover views
-   all answer from the local cache afterwards.
+The setup guide opens automatically: connect to Jira, pick projects and team boards,
+check the fields, define the increment (*Suggest from boards*, then *Preview*), and sync.
+The [user guide](docs/USER_GUIDE.md) walks through it. To reuse a teammate's setup,
+paste their export into **Settings → Share settings → Import** and add your own token.
 
 ## Notes & assumptions
 
 - "Planned fix version" is assumed to be the standard `fixVersion` field; teams that
   use something else simply change the increment JQL (that's why increments are JQL-defined).
 - Scrum boards are assumed (sprint history comes from the Sprint field + changelog);
-  Kanban-only teams are out of scope for v1.
+  Kanban-only teams are out of scope.
+- Sub-tasks are not tracked, and every sync re-reads the whole increment (no
+  incremental sync).
 - The app is strictly **read-only** against Jira — a read-scope PAT is sufficient.
 - Descoped issues (Won't Do / Duplicate / Cannot Reproduce) leave both the numerator
   and denominator of progress and are listed separately, so scope changes stay visible.

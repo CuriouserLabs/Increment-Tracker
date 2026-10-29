@@ -20,6 +20,9 @@ pub enum AppError {
     #[error("Configuration error: {0}")]
     Config(String),
 
+    #[error("Sync cancelled; nothing was changed.")]
+    Cancelled,
+
     #[error("{0}")]
     Other(String),
 }
@@ -44,6 +47,43 @@ impl AppError {
     pub fn is_unauthorized(&self) -> bool {
         matches!(self, AppError::Jira { status, .. } if matches!(status, 401 | 403))
     }
+
+    /// What the user can do about it, when there's something obvious.
+    pub fn hint(&self) -> Option<&'static str> {
+        match self {
+            AppError::Jira { status: 401, .. } => Some(
+                "Jira didn't accept the credentials; the personal access token may have expired. Update it in Settings → Connection.",
+            ),
+            AppError::Jira { status: 403, .. } => Some(
+                "This Jira account can't see that. Check its project permissions, or use a token from an account that can browse the projects.",
+            ),
+            AppError::Jira { status: 400, .. } => Some(
+                "Jira rejected the query. Check the increment's JQL with Preview in Settings → Increments, and the epic-children clause under Advanced.",
+            ),
+            AppError::Jira { status: 429, .. } => Some("Jira is rate-limiting requests. Wait a minute, then sync again."),
+            AppError::Jira { status, .. } if *status >= 500 => {
+                Some("Jira had a server error. Try again later; if it keeps happening, ask your Jira admin.")
+            }
+            AppError::Http(e) if e.is_timeout() => {
+                Some("Jira took too long to answer. Check the VPN or proxy, then sync again.")
+            }
+            AppError::Http(e) if e.is_connect() => Some(
+                "Couldn't reach Jira. Check the base URL in Settings → Connection and that you're on the VPN.",
+            ),
+            AppError::Keychain(_) => Some("Re-enter the personal access token in Settings → Connection."),
+            _ => None,
+        }
+    }
+
+    /// The message shown in the app: what went wrong, then what to do.
+    pub fn user_message(&self) -> String {
+        let what = self.to_string();
+        match self.hint() {
+            Some(hint) if what.trim_end().ends_with(['.', '!', '?']) => format!("{} {hint}", what.trim_end()),
+            Some(hint) => format!("{}. {hint}", what.trim_end()),
+            None => what,
+        }
+    }
 }
 
 impl From<keyring::Error> for AppError {
@@ -60,8 +100,22 @@ impl From<serde_json::Error> for AppError {
 
 impl Serialize for AppError {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_string())
+        serializer.serialize_str(&self.user_message())
     }
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_say_what_to_do() {
+        let expired = AppError::jira(401, "Unauthorized");
+        assert!(expired.user_message().starts_with("Jira API error (401): Unauthorized. Jira didn't accept"));
+        assert!(AppError::jira(403, "No access.").user_message().starts_with("Jira API error (403): No access. This Jira"));
+        assert!(AppError::jira(400, "bad JQL").user_message().contains("Preview"));
+        assert_eq!(AppError::Config("x".into()).user_message(), "Configuration error: x");
+    }
+}

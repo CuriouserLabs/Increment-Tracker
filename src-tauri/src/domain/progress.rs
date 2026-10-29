@@ -17,9 +17,6 @@ use ts_rs::TS;
 
 use super::model::{Epic, Increment, Issue, StatusCategory, StatusEvent, WorkOrigin};
 
-/// Share of items that must carry an estimate before story points are a
-/// fair measure; below it progress counts items.
-pub const MIN_ESTIMATE_COVERAGE: f64 = 0.7;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -141,7 +138,8 @@ pub fn breakdown(issues: &[Issue]) -> ProgressBreakdown {
     b.sp_progress = ratio(b.done_sp, b.total_sp);
     b.count_progress = ratio(b.done_count as f64, count);
     b.estimate_coverage = ratio(count - b.unestimated_count as f64, count);
-    b.basis = if b.total_sp > 0.0 && b.estimate_coverage >= MIN_ESTIMATE_COVERAGE {
+    // Below the coverage threshold (Settings) story points aren't a fair measure.
+    b.basis = if b.total_sp > 0.0 && b.estimate_coverage >= super::thresholds::min_estimate_coverage() {
         ProgressBasis::StoryPoints
     } else {
         ProgressBasis::ItemCount

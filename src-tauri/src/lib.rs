@@ -12,12 +12,15 @@ pub mod error;
 pub mod jira;
 pub mod store;
 
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 
 use tauri::Manager;
 
 pub struct AppState {
     pub db: Mutex<rusqlite::Connection>,
+    /// Set to stop the running sync at its next step.
+    pub sync_cancel: AtomicBool,
 }
 
 pub fn run() {
@@ -28,8 +31,15 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             let conn = store::db::open_at(&dir.join("increment-tracker.db"))
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
+            if let Ok(Some(t)) = commands::load_json_setting::<domain::thresholds::Thresholds>(
+                &conn,
+                commands::KEY_THRESHOLDS,
+            ) {
+                domain::thresholds::apply(&t.sanitized());
+            }
             app.manage(AppState {
                 db: Mutex::new(conn),
+                sync_cancel: AtomicBool::new(false),
             });
             Ok(())
         })
@@ -56,7 +66,17 @@ pub fn run() {
             commands::settings::set_active_increment,
             commands::settings::validate_jql,
             commands::settings::clear_local_data,
+            commands::settings::save_thresholds,
+            commands::settings::save_sync_prefs,
+            commands::settings::list_jira_fields,
+            commands::settings::field_usage,
+            commands::settings::suggest_increment,
+            commands::settings::export_settings,
+            commands::settings::import_settings,
             commands::sync::sync_increment,
+            commands::sync::cancel_sync,
+            commands::sync::get_sync_log,
+            commands::sync::preview_increment,
             commands::queries::get_dashboard,
             commands::queries::get_epics,
             commands::queries::get_epic_detail,

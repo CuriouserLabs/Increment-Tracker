@@ -18,10 +18,10 @@ export function Layout() {
     }
   }, [incrementId, settings, setIncrementId]);
 
-  // First-run: no connection yet -> take the user to Settings.
+  // First run: no connection yet -> the setup guide.
   useEffect(() => {
     if (!isLoading && settings && !settings.connection) {
-      navigate("/settings", { replace: true });
+      navigate("/setup", { replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoading, settings?.connection == null]);

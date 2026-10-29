@@ -7,6 +7,7 @@ import { FlowPage } from "@/features/flow/FlowPage";
 import { HealthPage } from "@/features/health/HealthPage";
 import { HomePage } from "@/features/home/HomePage";
 import { ScopePage } from "@/features/scope/ScopePage";
+import { SetupPage } from "@/features/setup/SetupPage";
 import { SettingsPage } from "@/features/settings/SettingsPage";
 import { SprintDetailPage } from "@/features/sprints/SprintDetailPage";
 import { SprintsPage } from "@/features/sprints/SprintsPage";
@@ -28,6 +29,7 @@ export function App() {
         <Route path="changes" element={<ChangesPage />} />
         <Route path="health" element={<HealthPage />} />
         <Route path="settings" element={<SettingsPage />} />
+        <Route path="setup" element={<SetupPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

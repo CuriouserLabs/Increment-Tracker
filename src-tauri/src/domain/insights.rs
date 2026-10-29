@@ -10,18 +10,18 @@ use super::delivery::{DeliveryStatus, EpicDelivery};
 use super::forecast::Forecast;
 use super::model::{Epic, Increment, Issue, Sprint, SprintState};
 use super::progress::{breakdown, increment_scope, planned_issues, ProgressBasis};
+use super::thresholds::Thresholds;
 use super::timeline::{gantt, sprint_completion};
 use super::view::{Insight, InsightSeverity};
 
 pub const MAX_INSIGHTS: usize = 7;
-const SPRINT_SPILL_WARN: f64 = 0.25;
 /// The increment is off track when 85% of simulations get less than this
 /// share of the scope done by the end.
 const PROJECTION_TARGET: f64 = 0.85;
 const OWNER_SHARE_WARN: f64 = 0.40;
 const IMPUTED_RATIO_WARN: f64 = 0.30;
-const UNPLANNED_SHARE_WARN: f64 = 0.30;
 
+#[allow(clippy::too_many_arguments)]
 pub fn generate(
     increment: &Increment,
     epics: &[Epic],
@@ -29,6 +29,7 @@ pub fn generate(
     sprints: &[Sprint],
     delivery: &HashMap<String, EpicDelivery>,
     forecast: Option<&Forecast>,
+    thresholds: &Thresholds,
     today: NaiveDate,
 ) -> Vec<Insight> {
     let mut out: Vec<Insight> = Vec::new();
@@ -65,7 +66,7 @@ pub fn generate(
     // --- Unplanned work ---------------------------------------------------------
     if let Some(last) = closed.last() {
         let sprint_sp = last.committed_sp + last.added_sp;
-        if sprint_sp > 0.0 && last.unplanned_sp / sprint_sp > UNPLANNED_SHARE_WARN {
+        if sprint_sp > 0.0 && last.unplanned_sp / sprint_sp > thresholds.unplanned_share_warn {
             out.push(Insight {
                 id: format!("unplanned-work:{}", last.sprint_id),
                 severity: InsightSeverity::Warning,
@@ -84,7 +85,7 @@ pub fn generate(
 
     // --- Sprint spillover warning -------------------------------------------
     if let Some(last) = closed.last() {
-        if last.spillover_rate > SPRINT_SPILL_WARN {
+        if last.spillover_rate > thresholds.sprint_spill_warn {
             out.push(Insight {
                 id: format!("sprint-spill:{}", last.sprint_id),
                 severity: InsightSeverity::Warning,
@@ -289,9 +290,10 @@ mod tests {
         let now = today.and_hms_opt(12, 0, 0).unwrap().and_utc();
         let projection = project(&inc, sprints, &scope, &planned_issues(epics, issues), now);
         let basis = breakdown(&scope).basis;
-        let delivery = assess(&inc, epics, issues, &scope, basis, projection.as_ref(), today);
+        let t = Thresholds::default();
+        let delivery = assess(&inc, epics, issues, &scope, basis, projection.as_ref(), &t, today);
         let forecast = projection.as_ref().map(|p| &p.forecast);
-        generate(&inc, epics, issues, sprints, &delivery, forecast, today)
+        generate(&inc, epics, issues, sprints, &delivery, forecast, &t, today)
     }
 
     #[test]
