@@ -35,6 +35,9 @@ pub struct FieldSchemaDto {
     pub custom: Option<String>,
     #[serde(default, rename = "type")]
     pub field_type: Option<String>,
+    /// What an array field holds, e.g. "version".
+    #[serde(default)]
+    pub items: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

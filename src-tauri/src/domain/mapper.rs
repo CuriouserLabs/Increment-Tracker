@@ -15,6 +15,7 @@ use regex::Regex;
 
 use crate::jira::dto::{ChangelogDto, HistoryDto, IssueDto, StatusDto};
 use crate::jira::fields::FieldMapping;
+use crate::jira::plan_field::version_names;
 
 use super::model::*;
 
@@ -305,21 +306,20 @@ fn parse_changelog(changelog: Option<&ChangelogDto>, statuses: &StatusCategories
 // Epic mapping
 // ---------------------------------------------------------------------------
 
+/// `plan_fields` are the version fields the increment plans with (Fix
+/// Version, or a custom one such as "Planned Fix Version");
 /// `earlier_increments` are the names of configured increments that started
 /// before this one.
 pub fn map_epic(
     dto: &IssueDto,
     mapping: &FieldMapping,
+    plan_fields: &[String],
     increment_name: &str,
     earlier_increments: &[String],
     statuses: &StatusCategories,
 ) -> Epic {
     let f = &dto.fields;
-    let versions: Vec<&str> = f
-        .get("fixVersions")
-        .and_then(|v| v.as_array())
-        .map(|vs| vs.iter().filter_map(|v| v.get("name").and_then(|n| n.as_str())).collect())
-        .unwrap_or_default();
+    let versions: Vec<&str> = plan_fields.iter().flat_map(|id| version_names(f, id)).collect();
 
     let date_field = |id: &Option<String>| -> Option<NaiveDate> {
         id.as_ref()
@@ -844,10 +844,24 @@ mod tests {
             }),
             None,
         );
-        let epic = map_epic(&dto, &mapping(), "Increment 25", &[], &statuses());
+        let fix_versions = ["fixVersions".to_string()];
+        let epic = map_epic(&dto, &mapping(), &fix_versions, "Increment 25", &[], &statuses());
         assert_eq!(epic.owner.as_deref(), Some("Kasun"));
         assert_eq!(epic.sp, Some(40.0));
         assert_eq!(epic.end_date, Some(date(2026, 3, 15)));
+        assert_eq!(epic.carried_from.as_deref(), Some("Increment 24"));
+
+        // Planned with a custom version field: that one is read instead.
+        let custom = issue_dto(
+            json!({
+                "summary": "Planned elsewhere",
+                "fixVersions": [{ "name": "Increment 23" }],
+                "customfield_22100": [{ "name": "Increment 24" }, { "name": "Increment 25" }]
+            }),
+            None,
+        );
+        let planned = ["customfield_22100".to_string()];
+        let epic = map_epic(&custom, &mapping(), &planned, "Increment 25", &[], &statuses());
         assert_eq!(epic.carried_from.as_deref(), Some("Increment 24"));
 
         let done = DoneDefinition::default();
@@ -947,7 +961,7 @@ mod tests {
             }),
             None,
         );
-        let epic = map_epic(&epic_dto, &m, "Increment 25", &[], &statuses());
+        let epic = map_epic(&epic_dto, &m, &[], "Increment 25", &[], &statuses());
         assert_eq!(epic.status_category, StatusCategory::Done);
         assert_eq!(epic.resolved_at, Some(dt(2026, 2, 3) - Duration::hours(2)));
     }

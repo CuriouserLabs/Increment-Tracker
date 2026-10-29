@@ -11,11 +11,13 @@ export function Layout() {
   const { incrementId, setIncrementId } = useUiStore();
   const navigate = useNavigate();
 
-  // Seed the selected increment from settings on first load.
+  // Seed the selected increment from settings on first load, and move off
+  // one that was deleted so nothing tries to show or sync it.
   useEffect(() => {
-    if (incrementId == null && settings?.activeIncrementId != null) {
-      setIncrementId(settings.activeIncrementId);
-    }
+    if (!settings) return;
+    if (incrementId != null && settings.increments.some((i) => i.id === incrementId)) return;
+    const next = settings.activeIncrementId ?? settings.increments[0]?.id ?? null;
+    if (next !== incrementId) setIncrementId(next);
   }, [incrementId, settings, setIncrementId]);
 
   // First run: no connection yet -> the setup guide.

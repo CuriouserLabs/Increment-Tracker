@@ -15,6 +15,7 @@ use crate::error::{AppError, AppResult};
 use crate::jira::client::JiraClient;
 use crate::jira::dto::{IssueDto, SprintDto};
 use crate::jira::fields::FieldMapping;
+use crate::jira::plan_field::{self, PlanHint, VersionField};
 use crate::jira::search;
 use crate::store::cache;
 use crate::AppState;
@@ -26,6 +27,8 @@ use super::{build_client, load_connection_config, load_json_setting};
 const EPIC_KEY_CHUNK: usize = 50;
 /// How many example keys a sync warning names.
 const WARNING_SAMPLE: usize = 5;
+/// How many epics outside the plan are checked for the field naming the increment.
+const MAX_HINT_EPICS: usize = 100;
 
 fn emit_progress(app: &AppHandle, stage: &str, detail: String) {
     let _ = app.emit(
@@ -144,12 +147,18 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
     };
     let client = build_client(&cfg)?;
 
-    // -- Field mapping: discover on first sync ------------------------------
+    // -- Fields: the mapping (discovered on first sync) and the plan field ----
+    emit_progress(&app, "fields", "Reading custom fields…".into());
+    let jira_fields = match client.fields().await {
+        Ok(fields) => fields,
+        // Only discovery needs them; without, epics are read by Fix Version.
+        Err(_) if mapping.as_ref().is_some_and(FieldMapping::is_usable) => Vec::new(),
+        Err(e) => return Err(e),
+    };
     let mapping = match mapping {
         Some(m) if m.is_usable() => m,
         _ => {
-            emit_progress(&app, "fields", "Discovering custom fields…".into());
-            let discovered = crate::jira::fields::discover(&client.fields().await?);
+            let discovered = crate::jira::fields::discover(&jira_fields);
             if !discovered.is_usable() {
                 return Err(AppError::Config(
                     "Could not discover Story Points / Sprint fields — set them in Settings → Field mapping.".into(),
@@ -164,6 +173,8 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
             discovered
         }
     };
+    let version_fields = plan_field::version_fields(&jira_fields);
+    let plan_fields = plan_field::plan_fields(&increment.jql, &version_fields);
 
     emit_progress(&app, "statuses", "Loading workflow statuses…".into());
     let statuses = mapper::build_status_categories(&client.statuses().await?, &done.not_done_statuses);
@@ -172,8 +183,9 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
     // -- Epics ---------------------------------------------------------------
     emit_progress(&app, "epics", "Fetching epics…".into());
     let (epic_jql, _) = ensure_epic_jql(&increment.jql);
-    let mut epic_fields: Vec<&str> =
-        vec!["summary", "assignee", "status", "fixVersions", "duedate", "resolutiondate"];
+    let mut epic_fields: Vec<&str> = vec!["summary", "assignee", "status", "duedate", "resolutiondate"];
+    // The version field the increment plans with tells carried-over epics.
+    epic_fields.extend(plan_fields.iter().map(String::as_str));
     epic_fields.extend(mapping.story_point_fields().map(String::as_str));
     for f in [&mapping.epic_start, &mapping.epic_end] {
         if let Some(id) = f {
@@ -200,7 +212,7 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
         .iter()
         .enumerate()
         .map(|(n, dto)| {
-            let mut e = mapper::map_epic(dto, &mapping, &increment.name, &earlier_increments, &statuses);
+            let mut e = mapper::map_epic(dto, &mapping, &plan_fields, &increment.name, &earlier_increments, &statuses);
             e.rank = ranked.then_some(n as u32 + 1);
             e
         })
@@ -314,6 +326,8 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
 
     // -- Everything else in those sprints (unplanned work) ----------------------
     let mut unplanned = 0usize;
+    // Epics outside the plan that the sprints' work belongs to, with issue counts.
+    let mut other_epics: HashMap<String, usize> = HashMap::new();
     if !increment_sprint_ids.is_empty() {
         emit_progress(&app, "unplanned", "Fetching the rest of the sprints' work…".into());
         let ids: Vec<String> = increment_sprint_ids.iter().map(i64::to_string).collect();
@@ -335,6 +349,9 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
                 history_failed.extend(complete_changelogs(&app, &client, &mut extra, &state.sync_cancel).await);
                 for dto in &extra {
                     let (epic_key, origin) = classify_sprint_issue(dto, &mapping, &wanted);
+                    if origin == WorkOrigin::OtherEpic {
+                        *other_epics.entry(epic_key.clone()).or_default() += 1;
+                    }
                     let mut m = mapper::map_issue(dto, &epic_key, &mapping, &statuses, &blocked, &done);
                     m.issue.origin = origin;
                     unplanned += (origin != WorkOrigin::Planned) as usize;
@@ -349,6 +366,22 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
         }
         add_sprint_refs(&mut sprints, &mapped_issues);
         enrich_sprints(&client, &mut sprints, &mut enriched).await;
+    }
+    // When those epics name the increment in a version field the query
+    // doesn't look at, the query is most likely checking the wrong field.
+    let missed = by_count(&other_epics);
+    if let Some(hint) = plan_hint_for(&client, &increment.jql, &increment.name, &missed, &version_fields).await {
+        if !hint.field_in_query {
+            warnings.push(format!(
+                "{} epic(s) with work in this increment's sprints have {} = \"{}\", but the increment's query doesn't look at {} ({}). Edit the query in Settings → Increments, e.g. {}.",
+                hint.epics.len(),
+                hint.field,
+                increment.name,
+                hint.field,
+                sample(&hint.epics),
+                hint.clause
+            ));
+        }
     }
     if !history_failed.is_empty() {
         warnings.push(format!(
@@ -515,6 +548,38 @@ fn classify_sprint_issue(dto: &IssueDto, mapping: &FieldMapping, wanted: &HashSe
     }
 }
 
+/// Keys by descending count, then by key.
+fn by_count(counts: &HashMap<String, usize>) -> Vec<String> {
+    let mut keys: Vec<(&String, &usize)> = counts.iter().collect();
+    keys.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    keys.into_iter().map(|(k, _)| k.clone()).collect()
+}
+
+/// Which version field names the increment on `missed`, epics with work in
+/// its sprints that its query doesn't match (busiest first). Best effort:
+/// lookups that fail are skipped.
+async fn plan_hint_for(
+    client: &JiraClient,
+    jql: &str,
+    increment_name: &str,
+    missed: &[String],
+    fields: &[VersionField],
+) -> Option<PlanHint> {
+    if missed.is_empty() || fields.is_empty() {
+        return None;
+    }
+    let keys: Vec<&str> = missed.iter().take(MAX_HINT_EPICS).map(String::as_str).collect();
+    let ids: Vec<&str> = fields.iter().map(|f| f.id.as_str()).collect();
+    let mut epics: Vec<IssueDto> = Vec::new();
+    for chunk in keys.chunks(EPIC_KEY_CHUNK) {
+        let query = format!("key in ({})", chunk.join(", "));
+        if let Ok(outcome) = search::search_all(client, &query, &ids, false, |_, _| {}).await {
+            epics.extend(outcome.issues);
+        }
+    }
+    plan_field::plan_hint(jql, increment_name, &epics, fields)
+}
+
 /// The epic query ordered by Jira rank; `None` when the increment's JQL
 /// already sets an order, which then stands.
 fn rank_ordered(jql: &str) -> Option<String> {
@@ -569,9 +634,10 @@ pub async fn preview_increment(state: State<'_, AppState>, input: IncrementInput
         (load_connection_config(&conn)?, mapping, clause, boards, naming)
     };
     let client = build_client(&cfg)?;
+    let jira_fields = client.fields().await?;
     let mapping = match mapping {
         Some(m) if m.is_usable() => m,
-        _ => crate::jira::fields::discover(&client.fields().await?),
+        _ => crate::jira::fields::discover(&jira_fields),
     };
 
     let (epic_jql, notice) = ensure_epic_jql(&input.jql);
@@ -629,6 +695,29 @@ pub async fn preview_increment(state: State<'_, AppState>, input: IncrementInput
         .collect();
     sprints.sort_by_key(|s| s.start_date);
 
+    // The sprints' work under epics the query doesn't match, and whether
+    // those epics name the increment in another version field.
+    let mut other: HashMap<String, usize> = HashMap::new();
+    if !ids.is_empty() {
+        let list: Vec<String> = ids.iter().map(i64::to_string).collect();
+        let jql = format!("sprint in ({}) AND issuetype not in subTaskIssueTypes()", list.join(", "));
+        if let Ok(outcome) = search::search_all(&client, &jql, &fields, false, |_, _| {}).await {
+            for dto in &outcome.issues {
+                if let (key, WorkOrigin::OtherEpic) = classify_sprint_issue(dto, &mapping, &wanted) {
+                    *other.entry(key).or_default() += 1;
+                }
+            }
+        }
+    }
+    let other_epics = by_count(&other);
+    let version_fields = plan_field::version_fields(&jira_fields);
+    let mut plan_hint = plan_hint_for(&client, &input.jql, &input.name, &other_epics, &version_fields).await;
+    if let Some(hint) = plan_hint.as_mut() {
+        if let Some(jql) = &hint.suggested_jql {
+            hint.suggested_epics = search::count(&client, &ensure_epic_jql(jql).0).await.ok().map(|n| n as u32);
+        }
+    }
+
     Ok(IncrementPreview {
         epics: keys.len() as u32,
         epic_sample: epics
@@ -650,6 +739,8 @@ pub async fn preview_increment(state: State<'_, AppState>, input: IncrementInput
         sprints: sprints.iter().map(|s| s.name.clone()).collect(),
         sprint_source: if by_name { "names" } else { "boards" }.into(),
         notice,
+        other_epics,
+        plan_hint,
     })
 }
 

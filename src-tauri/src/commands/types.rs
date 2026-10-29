@@ -9,6 +9,7 @@ use crate::domain::sprint_naming::SprintNaming;
 use crate::domain::thresholds::Thresholds;
 use crate::jira::auth::AuthMode;
 use crate::jira::fields::FieldMapping;
+use crate::jira::plan_field::PlanHint;
 
 /// Non-secret connection settings persisted in SQLite. The PAT itself lives
 /// only in the OS keychain.
@@ -141,6 +142,12 @@ pub struct IncrementPreview {
     pub sprint_source: String,
     /// Set when the app adjusted the query (e.g. added `issuetype = Epic`).
     pub notice: Option<String>,
+    /// Epics with work in the increment's sprints that the query doesn't
+    /// match, busiest first.
+    pub other_epics: Vec<String>,
+    /// Set when those epics name the increment in a version field: which
+    /// one, and the query that uses it.
+    pub plan_hint: Option<PlanHint>,
 }
 
 /// An increment as exported with the settings.

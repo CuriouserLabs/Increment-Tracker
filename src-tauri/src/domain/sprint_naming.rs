@@ -66,19 +66,23 @@ impl SprintNaming {
     }
 }
 
-/// True when a sprint's date span overlaps the increment's window.
-pub fn overlaps_increment(sprint: &Sprint, increment: &Increment) -> bool {
-    let start = sprint.start_date.map(|d| d.date_naive());
-    let end = sprint.end_date.map(|d| d.date_naive());
+/// True when most of a sprint falls in the increment's window, i.e. its
+/// midpoint lies within the dates. A sprint that only touches the window,
+/// like the next increment's first sprint starting on this one's last day,
+/// belongs to the increment next door.
+pub fn in_increment(sprint: &Sprint, increment: &Increment) -> bool {
     // Treat a one-sided span as a point at the known endpoint.
-    match (start.or(end), end.or(start)) {
-        (Some(s), Some(e)) => s <= increment.end_date && e >= increment.start_date,
+    match (sprint.start_date.or(sprint.end_date), sprint.end_date.or(sprint.start_date)) {
+        (Some(s), Some(e)) => {
+            let mid = (s + (e - s) / 2).date_naive();
+            increment.start_date <= mid && mid <= increment.end_date
+        }
         _ => false,
     }
 }
 
 /// The increment number that the increment in view belongs to, inferred from
-/// its sprints. Anchored on sprints overlapping the increment's date window
+/// its sprints. Anchored on sprints in the increment's date window
 /// (so viewing a *past* increment still works even when issues carry forward-
 /// spilled sprints from later increments); falls back to the active sprint,
 /// then the most recent (max) increment number present. `None` when no sprint
@@ -96,10 +100,10 @@ pub fn target_increment_number(
         return None;
     }
 
-    // 1. Most common increment number among sprints overlapping the window.
+    // 1. Most common increment number among sprints in the window.
     let mut counts: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
     for (p, s) in &parsed {
-        if overlaps_increment(s, increment) {
+        if in_increment(s, increment) {
             *counts.entry(p.increment).or_default() += 1;
         }
     }

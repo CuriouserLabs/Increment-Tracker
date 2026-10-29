@@ -7,4 +7,5 @@ pub mod auth;
 pub mod client;
 pub mod dto;
 pub mod fields;
+pub mod plan_field;
 pub mod search;

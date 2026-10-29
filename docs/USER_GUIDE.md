@@ -15,7 +15,8 @@ step is ticked off as you complete it, so you can leave and come back.
      in the app.
 2. **Pick projects.** Choose the projects your team's epics live in.
 3. **Pick team boards.** Choose your team's scrum boards.
-   - An increment's sprints are then the boards' sprints that fall within its dates.
+   - An increment's sprints are then the boards' sprints that fall mostly within its
+     dates.
    - All work in those sprints is tracked, including bugs and support work outside the
      plan.
    - Optional but recommended.
@@ -26,10 +27,14 @@ step is ticked off as you complete it, so you can leave and come back.
 5. **Define the increment.**
    - *Suggest from boards* fills in the name and dates from the running sprints.
    - Make sure the JQL finds your epics, usually by fix version, e.g.
-     `project = PAY AND fixVersion = "Increment 25"`.
+     `project = PAY AND fixVersion = "Increment 25"`. If your teams plan epics with a
+     custom field such as *Planned Fix Version*, use that instead:
+     `project = PAY AND "Planned Fix Version" = "Increment 25"`.
    - Press *Preview*. It shows how many epics and child issues the increment would pick
      up, which epics have no child issues, and which sprints it runs in. Fix anything
      unexpected before saving.
+   - If epics working in those sprints name the increment in a field the query doesn't
+     check, Preview says which field and offers *Use this query*.
 6. **First sync.** It takes a minute or two for a large increment.
 
 To set up a teammate, use **Settings → Share settings → Export and copy**. They paste it

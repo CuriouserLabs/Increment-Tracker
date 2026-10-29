@@ -36,6 +36,7 @@ export type { IssueSprint } from "./generated/IssueSprint";
 export type { JqlSampleIssue } from "./generated/JqlSampleIssue";
 export type { JqlValidation } from "./generated/JqlValidation";
 export type { Kpis } from "./generated/Kpis";
+export type { PlanHint } from "./generated/PlanHint";
 export type { ProgressBasis } from "./generated/ProgressBasis";
 export type { ProgressBreakdown } from "./generated/ProgressBreakdown";
 export type { ProjectView } from "./generated/ProjectView";

@@ -18,7 +18,7 @@ use ts_rs::TS;
 
 use super::model::{Epic, Increment, Issue, Sprint, StatusCategory};
 use super::progress::planned_items;
-use super::sprint_naming::{filter_to_increment, overlaps_increment, SprintNaming};
+use super::sprint_naming::{filter_to_increment, in_increment, SprintNaming};
 
 /// The increment's sprints among `candidates`. With boards configured the
 /// candidates are the boards' own sprints and only their dates decide;
@@ -36,7 +36,7 @@ pub fn increment_sprint_ids(
     };
     let mut ids: Vec<i64> = candidates
         .iter()
-        .filter(|s| overlaps_increment(s, increment))
+        .filter(|s| in_increment(s, increment))
         .map(|s| s.id)
         .collect();
     ids.sort();
@@ -242,6 +242,18 @@ mod tests {
             undated,
         ];
         assert_eq!(increment_sprint_ids(&inc, sprints, None), vec![2, 3]);
+    }
+
+    #[test]
+    fn a_sprint_belongs_where_most_of_it_falls() {
+        // Increment 25 ends 27 Mar; Increment 26's first sprint starts on 26 Mar.
+        let inc = increment();
+        let sprints = vec![
+            sprint(1, "Pegasus 25:1", SprintState::Closed, dt(2026, 1, 2), dt(2026, 1, 16)),
+            sprint(2, "Pegasus 25:6", SprintState::Closed, dt(2026, 3, 13), dt(2026, 3, 27)),
+            sprint(3, "Pegasus 26:1", SprintState::Active, dt(2026, 3, 26), dt(2026, 4, 9)),
+        ];
+        assert_eq!(increment_sprint_ids(&inc, sprints, None), vec![1, 2]);
     }
 
     #[test]

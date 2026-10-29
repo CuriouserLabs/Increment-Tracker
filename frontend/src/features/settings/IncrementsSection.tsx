@@ -9,7 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { keys, useSaveIncrement } from "@/api/queries";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import type { Increment, IncrementInput, IncrementPreview, SettingsView } from "@/api/types";
+import type { Increment, IncrementInput, IncrementPreview, PlanHint, SettingsView } from "@/api/types";
 import { cloneIncrement, jqlFor } from "@/lib/increments";
 
 type Draft = IncrementInput;
@@ -75,11 +75,19 @@ export function IncrementsSection({ settings }: { settings: SettingsView }) {
       );
     });
 
-  const runPreview = () =>
-    editing &&
+  const runPreview = (draft: Draft | null = editing) =>
+    draft &&
     run("preview", async () => {
-      setPreview(await api.previewIncrement(editing));
+      setPreview(await api.previewIncrement(draft));
     });
+
+  // Take the preview's suggested query and check it straight away.
+  const takeJql = (jql: string) => {
+    if (!editing) return;
+    const draft = { ...editing, jql };
+    setEditing(draft);
+    void runPreview(draft);
+  };
 
   const submit = async () => {
     if (!editing?.name || !editing.jql || !editing.startDate || !editing.endDate) return;
@@ -164,10 +172,10 @@ export function IncrementsSection({ settings }: { settings: SettingsView }) {
             />
           </div>
 
-          {preview && <PreviewSummary preview={preview} />}
+          {preview && <PreviewSummary preview={preview} onUseJql={takeJql} />}
 
           <div className="row mt">
-            <button className="btn secondary" onClick={runPreview} disabled={busy != null || !editing.jql}>
+            <button className="btn secondary" onClick={() => runPreview()} disabled={busy != null || !editing.jql}>
               {busy === "preview" ? "Checking Jira…" : "Preview"}
             </button>
             <button className="btn" onClick={submit} disabled={save.isPending}>
@@ -208,14 +216,21 @@ export function IncrementsSection({ settings }: { settings: SettingsView }) {
   );
 }
 
-function PreviewSummary({ preview: p }: { preview: IncrementPreview }) {
-  const problems = p.epics === 0 || p.childlessEpics.length > 0 || p.droppedIssues > 0 || p.sprints.length === 0;
+function PreviewSummary({ preview: p, onUseJql }: { preview: IncrementPreview; onUseJql: (jql: string) => void }) {
+  const hint = p.planHint;
+  const problems =
+    p.epics === 0 ||
+    p.childlessEpics.length > 0 ||
+    p.droppedIssues > 0 ||
+    p.sprints.length === 0 ||
+    (hint != null && !hint.fieldInQuery);
   return (
     <div className={`${problems ? "notice-banner" : "card"} mt`} style={{ fontSize: 13 }}>
       <div>
         <strong>{p.epics}</strong> epic(s) · <strong>{p.childIssues}</strong> child issue(s)
         {p.notice && <em> · {p.notice}</em>}
       </div>
+      {hint && <PlanHintNote hint={hint} epics={p.epics} onUseJql={onUseJql} />}
       {p.epicSample.length > 0 && (
         <div className="faint">e.g. {p.epicSample.map((e) => `${e.key} ${e.summary}`).join(" · ")}</div>
       )}
@@ -235,6 +250,48 @@ function PreviewSummary({ preview: p }: { preview: IncrementPreview }) {
         Sprints ({p.sprintSource === "boards" ? "from the team boards" : "by sprint name"}):{" "}
         {p.sprints.length > 0 ? p.sprints.join(", ") : <strong>none found</strong>}
       </div>
+      {p.otherEpics.length > 0 && !hint && (
+        <div className="faint">
+          The sprints also hold work from {p.otherEpics.length} epic(s) this query doesn't match:{" "}
+          {keyList(p.otherEpics)}. That work counts as unplanned.
+        </div>
+      )}
     </div>
   );
+}
+
+/** Epics the query misses that name the increment in a version field. */
+function PlanHintNote({ hint, epics, onUseJql }: { hint: PlanHint; epics: number; onUseJql: (jql: string) => void }) {
+  if (hint.fieldInQuery) {
+    return (
+      <div>
+        {hint.epics.length} epic(s) with work in these sprints have <code>{hint.clause}</code> but the query leaves
+        them out ({keyList(hint.epics)}). Check the projects and other conditions in the query.
+      </div>
+    );
+  }
+  const better = hint.suggestedJql != null && (hint.suggestedEpics ?? 0) > epics;
+  return (
+    <div className="mt">
+      <div>
+        <strong>
+          {hint.epics.length} epic(s) with work in these sprints are planned with {hint.field}
+        </strong>
+        , which this query doesn't look at ({keyList(hint.epics)}). Use <code>{hint.clause}</code> to pick them up.
+      </div>
+      {better && hint.suggestedJql && (
+        <div className="row mt" style={{ gap: 10 }}>
+          <code style={{ flex: 1 }}>{hint.suggestedJql}</code>
+          <span className="faint">matches {hint.suggestedEpics} epic(s)</span>
+          <button className="btn small" onClick={() => onUseJql(hint.suggestedJql!)}>
+            Use this query
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function keyList(keys: string[], max = 8): string {
+  return keys.slice(0, max).join(", ") + (keys.length > max ? ", …" : "");
 }

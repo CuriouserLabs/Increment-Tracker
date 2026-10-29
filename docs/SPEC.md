@@ -120,9 +120,9 @@ app calls `/rest/api/2/field`, matches by name (`Story Points`, `Story point est
 
 1. **Epics of the increment** — run the increment's JQL (user-configured, defaulted to
    `project in (...) AND issuetype = Epic AND fixVersion = "<increment>"`).
-   *Assumption:* "planned fix version" is the standard `fixVersion` field. If a team
-   uses a custom field instead, the JQL template absorbs that difference — this is
-   exactly why increments are JQL-defined rather than hard-coded.
+   The default template uses the standard `fixVersion` field. Teams that plan with a
+   custom version field (e.g. *Planned Fix Version*) name it in the JQL instead; Preview
+   and sync detect the mismatch from the epics doing the sprints' work (section 8).
 2. **Issues under each epic** — one JQL query for all epics at once:
    - Data Center: `"Epic Link" in (ABC-1, ABC-2, ...)`
    - Cloud (company-managed): `parent in (ABC-1, ABC-2, ...)`
@@ -443,14 +443,21 @@ never displayed) · auth mode (auto/Bearer/Basic) · *Test connection* button.
 
 **Projects:** multi-select fetched from `/rest/api/2/project` after connecting.
 
-**Team boards:** an increment's sprints are the selected boards' sprints that overlap
-its dates, and all work in them is synced. Without boards, sprints are matched by the
+**Team boards:** an increment's sprints are the selected boards' sprints whose midpoint
+falls within its dates, so a sprint that only touches the window (the next increment's
+first sprint starting on this one's last day) isn't counted twice. All work in them is
+synced. Without boards, sprints are matched by the
 sprint-name pattern (Advanced).
 
 **Increments:** a named list; each = `{ name, jql, start_date, end_date }`. *Suggest from
 boards* proposes the running (or next) increment from the boards' sprints; *Clone* starts
 the next one from an existing one; *Preview* runs the same queries a sync would and shows
 the epics, child issues, epics without children, skipped issues and sprints before saving.
+It also lists the epics with work in those sprints that the query doesn't match. When
+those epics name the increment in a version field the query doesn't look at (e.g. a
+custom *Planned Fix Version* instead of Fix Version), Preview names the field and offers
+the query with that field swapped in; a sync records the same finding as a warning. The
+version field the query uses is also the one read for carried-over epics.
 
 **Field mapping:** picked by field name from the instance's fields, grouped by type, with
 *Check* counting how many recent issues fill each one in. Auto-discovered on first sync;
