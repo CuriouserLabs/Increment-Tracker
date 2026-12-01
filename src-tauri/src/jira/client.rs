@@ -43,6 +43,16 @@ impl JiraClient {
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> AppResult<T> {
+        Ok(self.send(method, path, body).await?.json::<T>().await?)
+    }
+
+    /// `request` without reading a body, for endpoints that answer 204.
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> AppResult<reqwest::Response> {
         let url = format!("{}{}", self.base_url, path);
         let mut attempt = 0u32;
         loop {
@@ -58,7 +68,7 @@ impl JiraClient {
             let status = resp.status();
 
             if status.is_success() {
-                return Ok(resp.json::<T>().await?);
+                return Ok(resp);
             }
 
             let retryable = status == StatusCode::TOO_MANY_REQUESTS
@@ -126,6 +136,22 @@ impl JiraClient {
 
     pub async fn resolutions(&self) -> AppResult<Vec<ResolutionDto>> {
         self.get_json("/rest/api/2/resolution").await
+    }
+
+    /// The fields this account may edit on an issue: both permission (Edit
+    /// Issues) and screen configuration decide, so it's the honest check
+    /// before writing. Read-only.
+    pub async fn edit_meta(&self, key: &str) -> AppResult<EditMetaDto> {
+        self.get_json(&format!("/rest/api/2/issue/{key}/editmeta")).await
+    }
+
+    /// Set fields on an issue. Jira records the change in the issue history
+    /// and notifies watchers as for any edit.
+    pub async fn update_fields(&self, key: &str, fields: serde_json::Value) -> AppResult<()> {
+        let body = serde_json::json!({ "fields": fields });
+        self.send(Method::PUT, &format!("/rest/api/2/issue/{key}"), Some(&body))
+            .await
+            .map(|_| ())
     }
 
     pub async fn sprint(&self, sprint_id: i64) -> AppResult<SprintDto> {

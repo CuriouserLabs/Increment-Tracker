@@ -4,6 +4,7 @@ import type { Issue, Sprint } from "@/api/types";
 import { fmtSp } from "@/lib/format";
 import { Badge } from "./Badge";
 import { DataTable, type Column } from "./DataTable";
+import { EpicDot } from "./EpicDot";
 import { StatusChip } from "./StatusChip";
 
 interface Props {
@@ -18,7 +19,17 @@ export function IssueTable({ issues, sprints = [], onOpen, emptyMessage }: Props
     id == null ? "—" : sprints.find((s) => s.id === id)?.name ?? `Sprint ${id}`;
 
   const columns: Column<Issue>[] = [
-    { key: "key", header: "Key", width: "110px", render: (i) => <span className="key">{i.key}</span> },
+    {
+      key: "key",
+      header: "Key",
+      width: "120px",
+      render: (i) => (
+        <span className="key">
+          <EpicDot epicKey={i.epicKey} title={`Epic ${i.epicKey}`} />
+          {i.key}
+        </span>
+      ),
+    },
     { key: "summary", header: "Summary", render: (i) => i.summary },
     {
       key: "sp",

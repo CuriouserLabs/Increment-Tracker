@@ -10,6 +10,7 @@ import type { ScopeItem } from "@/api/types";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { DataTable, type Column } from "@/components/DataTable";
 import { EmptyState } from "@/components/EmptyState";
+import { EpicDot } from "@/components/EpicDot";
 import { KpiCard } from "@/components/KpiCard";
 import { ListHeader } from "@/components/ListHeader";
 import { fmtDateLong, fmtSigned, fmtSp } from "@/lib/format";
@@ -39,7 +40,12 @@ export function ScopePage() {
   const columns: Column<ScopeItem>[] = [
     { key: "key", header: "Key", width: "110px", render: (i) => <span className="key">{i.key}</span> },
     { key: "summary", header: "Summary", render: (i) => i.summary },
-    { key: "epic", header: "Epic", width: "110px", render: (i) => <span className="faint">{i.epicKey}</span> },
+    { key: "epic", header: "Epic", width: "110px", render: (i) => (
+        <span className="faint">
+          <EpicDot epicKey={i.epicKey} />
+          {i.epicKey}
+        </span>
+      ) },
     { key: "base", header: "At start", width: "80px", align: "right", render: (i) => sp(i.baselineSp) },
     { key: "now", header: "Now", width: "80px", align: "right", render: (i) => sp(i.currentSp) },
   ];

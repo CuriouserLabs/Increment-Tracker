@@ -39,8 +39,32 @@ const STORY_POINT_NAMES: &[&str] = &["story points", "story point estimate"];
 // initiative, not a story to its epic.
 const EPIC_LINK_NAMES: &[&str] = &["epic link"];
 const SPRINT_NAMES: &[&str] = &["sprint"];
-const EPIC_START_NAMES: &[&str] = &["start date", "target start"];
-const EPIC_END_NAMES: &[&str] = &["target end"];
+// "Target start" first: it pairs with "Target end" (Advanced Roadmaps), and
+// instances that have it often carry an unrelated "Start Date" field too.
+pub const EPIC_START_NAMES: &[&str] = &["target start", "start date"];
+pub const EPIC_END_NAMES: &[&str] = &["target end"];
+
+/// Fields that hold an epic's colour, best first: Data Center's "Epic
+/// Colour" (Cloud's legacy "Epic Color"), then Cloud's "Issue color".
+/// Found afresh on every sync, so no mapping needs to change.
+pub fn epic_color_fields(fields: &[FieldDto]) -> Vec<String> {
+    const TYPES: &[&str] = &["gh-epic-color", "jsw-issue-color"];
+    const NAMES: &[&str] = &["epic colour", "epic color", "issue color", "issue colour"];
+    let rank = |f: &FieldDto| -> Option<usize> {
+        let custom = f.schema.as_ref().and_then(|s| s.custom.as_deref()).unwrap_or("");
+        TYPES
+            .iter()
+            .position(|t| custom.ends_with(t))
+            .or_else(|| NAMES.iter().position(|n| f.name.eq_ignore_ascii_case(n)).map(|i| TYPES.len() + i))
+    };
+    let mut found: Vec<(usize, &FieldDto)> = fields
+        .iter()
+        .filter(|f| f.id.starts_with("customfield_"))
+        .filter_map(|f| rank(f).map(|r| (r, f)))
+        .collect();
+    found.sort_by_key(|(r, _)| *r);
+    found.into_iter().map(|(_, f)| f.id.clone()).collect()
+}
 
 pub fn discover(fields: &[FieldDto]) -> FieldMapping {
     let mut story_points = find_all(fields, STORY_POINT_NAMES).into_iter();
@@ -82,6 +106,20 @@ mod tests {
     }
 
     #[test]
+    fn finds_epic_colour_fields_best_first() {
+        let fields: Vec<FieldDto> = serde_json::from_value(serde_json::json!([
+            { "id": "customfield_10040", "name": "Issue color",
+              "schema": { "custom": "com.atlassian.jira.plugin.system.customfieldtypes:jsw-issue-color" } },
+            { "id": "customfield_10003", "name": "Epic Colour",
+              "schema": { "custom": "com.pyxis.greenhopper.jira:gh-epic-color" } },
+            { "id": "summary", "name": "Summary" }
+        ]))
+        .unwrap();
+        assert_eq!(epic_color_fields(&fields), vec!["customfield_10003", "customfield_10040"]);
+        assert_eq!(epic_color_fields(&[field("customfield_1", "Epic Color")]), vec!["customfield_1"]);
+    }
+
+    #[test]
     fn discovers_common_fields() {
         let fields = vec![
             field("customfield_10016", "Story Points"),
@@ -110,6 +148,20 @@ mod tests {
         assert_eq!(m.story_points_fallbacks, vec!["customfield_10016".to_string()]);
         let all: Vec<&String> = m.story_point_fields().collect();
         assert_eq!(all, vec!["customfield_10026", "customfield_10016"]);
+    }
+
+    #[test]
+    fn target_start_wins_over_a_plain_start_date() {
+        let fields = vec![
+            field("customfield_18304", "Start Date"),
+            field("customfield_22200", "Target start"),
+            field("customfield_22201", "Target end"),
+        ];
+        let m = discover(&fields);
+        assert_eq!(m.epic_start.as_deref(), Some("customfield_22200"));
+        assert_eq!(m.epic_end.as_deref(), Some("customfield_22201"));
+        // Without the Advanced Roadmaps pair, "Start date" still counts.
+        assert_eq!(discover(&fields[..1]).epic_start.as_deref(), Some("customfield_18304"));
     }
 
     #[test]

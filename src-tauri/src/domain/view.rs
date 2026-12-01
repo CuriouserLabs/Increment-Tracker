@@ -51,6 +51,8 @@ pub struct GanttRow {
     pub owner: Option<String>,
     pub start_date: Option<NaiveDate>,
     pub end_date: Option<NaiveDate>,
+    /// The dates come from the epic plan in this app, not from Jira.
+    pub dates_from_plan: bool,
     /// Share done on `basis`.
     pub progress: f64,
     /// Share in flight on `basis`.

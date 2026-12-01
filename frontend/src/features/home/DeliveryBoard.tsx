@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 
 import type { DeliveryStatus, EpicListRow } from "@/api/types";
 import { Badge } from "@/components/Badge";
+import { EpicDot } from "@/components/EpicDot";
 import { DataTable, type Column } from "@/components/DataTable";
 import { DELIVERY_LABELS, DeliveryChip, deliveryTitle, finishLabel } from "@/components/DeliveryChip";
 import { BreakdownBar } from "@/components/ProgressBar";
@@ -28,7 +29,10 @@ export function epicColumns(): Column<EpicListRow>[] {
       render: (r) => (
         <div className="epic-cell">
           <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-            {r.epic.name}
+            <span>
+              <EpicDot epicKey={r.epic.key} />
+              {r.epic.name}
+            </span>
             {r.epic.carriedFrom && <Badge kind="carried" title={`from ${r.epic.carriedFrom}`} />}
             {r.epic.removedFromPlan && <Badge kind="removed" />}
             {r.statusNote && <Badge kind="mismatch" title={r.statusNote} />}

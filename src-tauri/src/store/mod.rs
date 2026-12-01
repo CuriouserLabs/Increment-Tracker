@@ -3,4 +3,5 @@
 
 pub mod cache;
 pub mod db;
+pub mod plans;
 pub mod secrets;

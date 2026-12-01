@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 
 import { useChanges, useDashboard, useSettings } from "@/api/queries";
 import type { Issue } from "@/api/types";
+import { EpicDot } from "@/components/EpicDot";
 import { IssueTable } from "@/components/IssueTable";
 import { KpiCard } from "@/components/KpiCard";
 import { Tabs } from "@/components/Tabs";
@@ -99,7 +100,10 @@ export function ChangesPage() {
           <h3>Epics completed</h3>
           {data.epicsCompleted.map((e) => (
             <div key={e.key} className="row clickable-row" style={{ padding: "4px 0" }} onClick={() => navigate(`/epics/${e.key}`)}>
-              <span className="key">{e.key}</span>
+              <span className="key">
+                <EpicDot epicKey={e.key} />
+                {e.key}
+              </span>
               <span>{e.name}</span>
             </div>
           ))}

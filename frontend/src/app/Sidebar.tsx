@@ -1,8 +1,11 @@
 import { NavLink } from "react-router-dom";
 
+import { useUiStore } from "@/store/ui";
+
 const ITEMS = [
   { to: "/", glyph: "◧", label: "Home", end: true },
   { to: "/epics", glyph: "▤", label: "Epics" },
+  { to: "/plan", glyph: "▭", label: "Epic plan" },
   { to: "/sprints", glyph: "▥", label: "Sprints" },
   { to: "/scope", glyph: "⇅", label: "Scope" },
   { to: "/blockers", glyph: "⛔", label: "Blockers" },
@@ -12,6 +15,10 @@ const ITEMS = [
 ];
 
 export function Sidebar() {
+  // Planner edits survive leaving the page; the dot says some aren't saved.
+  const unsavedPlan = useUiStore((s) =>
+    s.incrementId != null ? Object.keys(s.planDrafts[s.incrementId] ?? {}).length > 0 : false,
+  );
   return (
     <nav className="sidebar">
       <div className="brand">
@@ -26,6 +33,11 @@ export function Sidebar() {
         >
           <span className="glyph">{item.glyph}</span>
           {item.label}
+          {item.to === "/plan" && unsavedPlan && (
+            <span className="nav-dot" title="Unsaved plan changes">
+              ●
+            </span>
+          )}
         </NavLink>
       ))}
     </nav>

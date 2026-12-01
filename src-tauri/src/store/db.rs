@@ -41,6 +41,12 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     if version < 6 {
         conn.execute_batch(MIGRATE_V6)?;
     }
+    if version < 7 {
+        conn.execute_batch(MIGRATE_V7)?;
+    }
+    if version < 8 {
+        conn.execute_batch(MIGRATE_V8)?;
+    }
     Ok(())
 }
 
@@ -259,6 +265,31 @@ const MIGRATE_V6: &str = r#"
             COMMIT;
 "#;
 
+/// v7: the epic plan, the team's own start and end dates per epic. Keyed by
+/// epic alone (an epic's dates don't depend on the increment viewing it)
+/// and not part of the Jira cache, so clearing cached data keeps it.
+const MIGRATE_V7: &str = r#"
+            BEGIN;
+            CREATE TABLE epic_plans (
+                epic_key   TEXT PRIMARY KEY,
+                start_date TEXT NOT NULL,
+                end_date   TEXT NOT NULL,
+                jira_start TEXT,
+                jira_end   TEXT,
+                saved_at   TEXT NOT NULL
+            );
+            PRAGMA user_version = 7;
+            COMMIT;
+"#;
+
+/// v8: each epic's colour in Jira.
+const MIGRATE_V8: &str = r#"
+            BEGIN;
+            ALTER TABLE epics ADD COLUMN color TEXT;
+            PRAGMA user_version = 8;
+            COMMIT;
+"#;
+
 pub fn get_setting(conn: &Connection, key: &str) -> AppResult<Option<String>> {
     let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
     let mut rows = stmt.query([key])?;
@@ -310,7 +341,7 @@ mod tests {
         assert_eq!(count("epics"), 0, "cache rebuilt on next sync");
         assert_eq!(count("sync_state"), 0, "increment shows as not yet synced");
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 8);
 
         // The same epic can now be cached for two increments.
         conn.execute_batch(

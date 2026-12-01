@@ -25,8 +25,8 @@ const FIELDS: { key: SingleField; label: string; kind: string; help: string }[] 
   { key: "storyPoints", label: "Story Points", kind: "number", help: "The estimate progress is weighted by." },
   { key: "sprint", label: "Sprint", kind: "sprint", help: "Required: sprints, commitment and spillover come from it." },
   { key: "epicLink", label: "Epic Link", kind: "epic_link", help: "Data Center. Leave empty on Cloud, where issues use Parent." },
-  { key: "epicStart", label: "Epic start date", kind: "date", help: "Optional; places epics on the timeline." },
-  { key: "epicEnd", label: "Epic end date", kind: "date", help: "The epic's target on the delivery board; Due date by default." },
+  { key: "epicStart", label: "Epic start date", kind: "date", help: "Usually Target start. Places epics on the timeline; the Epic plan writes it." },
+  { key: "epicEnd", label: "Epic end date", kind: "date", help: "Usually Target end (else Due date): the epic's target on the delivery board; the Epic plan writes it." },
 ];
 
 export function FieldMappingSection({ settings }: { settings: SettingsView }) {

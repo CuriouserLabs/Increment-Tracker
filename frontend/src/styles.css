@@ -89,6 +89,10 @@ button { font: inherit; }
   background: var(--bg-raised);
 }
 .topbar .spacer { flex: 1; }
+.epic-dot {
+  display: inline-block; flex: none; width: 8px; height: 8px; margin-right: 6px;
+  border-radius: 50%; vertical-align: 1px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
 .topbar .synced { color: var(--text-faint); font-size: 12px; }
 
 .content { flex: 1; overflow-y: auto; padding: 20px; }
@@ -271,6 +275,13 @@ button { font: inherit; }
   overflow: hidden;
   min-width: 8px;
 }
+/* The bar's track carries the epic's colour; the fills keep status colours. */
+.gantt-row[style*="--epic"] .gantt-bar {
+  background: color-mix(in srgb, var(--epic) 24%, var(--bg-hover));
+  border-color: color-mix(in srgb, var(--epic) 55%, var(--border));
+  border-left: 3px solid var(--epic);
+}
+.gantt-row[style*="--epic"] .gantt-bar.at-risk { border-color: var(--warn); border-left-color: var(--epic); }
 .gantt-bar .fill-done { position: absolute; top: 0; bottom: 0; left: 0; background: var(--good); opacity: 0.85; }
 .gantt-bar .fill-inprogress {
   position: absolute; top: 0; bottom: 0;
@@ -450,6 +461,126 @@ details.drawer summary { cursor: pointer; color: var(--text-dim); font-size: 13p
   border: 1px solid var(--border); font-size: 12px;
 }
 .setup-step.done .mark { background: var(--good-soft); color: var(--good); border-color: var(--good); }
+
+/* ------------------------------------------------------------- epic plan */
+
+.spacer { flex: 1; }
+.nav-dot { margin-left: auto; color: var(--accent); font-size: 9px; }
+
+.plan-toolbar { margin-bottom: 14px; align-items: flex-end; }
+.plan-help { margin-bottom: 8px; font-size: 12px; flex-wrap: wrap; row-gap: 4px; }
+.plan-legend { display: inline-flex; align-items: center; gap: 6px; color: var(--text-faint); font-size: 12px; white-space: nowrap; }
+.plan-legend .swatch { display: inline-block; width: 16px; height: 9px; border-radius: 3px; margin-left: 8px; }
+.swatch.plan { background: var(--accent); }
+.swatch.jira { background: color-mix(in srgb, var(--accent) 30%, var(--bg-raised)); border: 1px solid color-mix(in srgb, var(--accent) 80%, transparent); }
+.swatch.ghost { border: 1px dashed var(--text-faint); }
+
+.plan-card { padding: 0 0 4px; overflow-x: clip; }
+.plan-board { position: relative; user-select: none; --plan-label: 260px; }
+.plan-canvas { position: absolute; top: 0; bottom: 0; left: var(--plan-label); right: 0; pointer-events: none; }
+.plan-outside { position: absolute; top: 0; bottom: 0; background: rgba(0, 0, 0, 0.22); }
+.plan-gridline { position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--border); }
+.plan-today { position: absolute; top: 0; bottom: 0; border-left: 2px solid var(--bad); opacity: 0.7; z-index: 3; }
+.plan-today::after { content: "today"; position: absolute; top: 2px; left: 4px; font-size: 9px; color: var(--bad); }
+
+.plan-head, .plan-row { display: flex; }
+.plan-head { border-bottom: 1px solid var(--border); }
+.plan-label { width: var(--plan-label); flex-shrink: 0; padding: 6px 12px; min-width: 0; }
+.plan-head .plan-label { display: flex; align-items: flex-end; }
+.plan-track { flex: 1; position: relative; min-width: 0; }
+.plan-sprints { position: relative; height: 26px; }
+.plan-sprint {
+  position: absolute; top: 0; bottom: 0; padding: 7px 6px 0;
+  font-size: 11px; color: var(--text-dim); text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.plan-sprint.projected { font-style: italic; color: var(--text-faint); }
+.plan-weeks { position: relative; height: 20px; overflow: hidden; }
+.plan-weeks span {
+  position: absolute; top: 3px; padding-left: 3px; border-left: 1px solid var(--border);
+  font-size: 10px; line-height: 14px; color: var(--text-faint); white-space: nowrap;
+}
+
+.plan-row { min-height: 46px; border-bottom: 1px solid rgba(38, 43, 59, 0.5); }
+.plan-row:hover { background: rgba(29, 33, 48, 0.6); }
+.plan-row.done .plan-name { color: var(--text-dim); }
+.plan-name { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plan-meta { display: flex; gap: 8px; align-items: center; margin-top: 2px; font-size: 11px; color: var(--text-faint); white-space: nowrap; overflow: hidden; }
+.plan-meta .key { font-family: ui-monospace, monospace; color: var(--accent); }
+.plan-dot { color: var(--accent); margin-right: 5px; font-size: 9px; vertical-align: 2px; }
+
+.plan-track.vacant { cursor: crosshair; }
+.plan-empty-hint {
+  position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
+  font-size: 11.5px; color: var(--text-faint); pointer-events: none;
+  opacity: 0; transition: opacity 0.12s;
+}
+.plan-row:hover .plan-empty-hint, .plan-empty-hint.always { opacity: 1; }
+
+.plan-bar {
+  position: absolute; top: 9px; height: 28px; min-width: 10px; z-index: 2;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+  border-radius: 6px; background: var(--epic, var(--accent)); color: #fff;
+  font-size: 11px; font-weight: 600; white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  cursor: grab; touch-action: none;
+}
+.plan-bar:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+/* Jira's dates: the epic's colour, faded, so a plan made here stands out. */
+.plan-bar.jira {
+  background: color-mix(in srgb, var(--epic, #44527e) 30%, var(--bg-raised));
+  border: 1px solid color-mix(in srgb, var(--epic, #44527e) 80%, transparent);
+  color: var(--text); font-weight: 500;
+}
+.plan-bar.dirty { outline: 1.5px dashed rgba(255, 255, 255, 0.85); outline-offset: 2px; }
+.plan-bar.dragging { cursor: grabbing; z-index: 4; box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5); }
+.plan-row.done .plan-bar { opacity: 0.45; }
+.plan-bar-text { padding: 0 12px; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.plan-handle { position: absolute; top: 0; bottom: 0; width: 9px; z-index: 1; cursor: ew-resize; }
+.plan-handle.start { left: 0; }
+.plan-handle.end { right: 0; }
+.plan-handle::after {
+  content: ""; position: absolute; top: 8px; bottom: 8px; width: 2px; border-radius: 1px;
+  background: rgba(255, 255, 255, 0.6); opacity: 0; transition: opacity 0.12s;
+}
+.plan-handle.start::after { left: 3px; }
+.plan-handle.end::after { right: 3px; }
+.plan-bar:hover .plan-handle::after, .plan-bar.dragging .plan-handle::after { opacity: 1; }
+
+.plan-ghost { position: absolute; top: 9px; height: 28px; z-index: 1; border: 1px dashed var(--text-faint); border-radius: 6px; cursor: help; }
+.plan-point {
+  position: absolute; top: 17px; width: 11px; height: 11px; margin-left: -5px; z-index: 1;
+  transform: rotate(45deg); border: 1.5px solid var(--text-faint); background: var(--bg-raised); cursor: help;
+}
+.plan-tip {
+  position: absolute; top: -20px; z-index: 6; padding: 3px 8px; border-radius: 6px;
+  background: #05070c; border: 1px solid var(--border); color: var(--text);
+  font-size: 11px; white-space: nowrap; pointer-events: none;
+}
+
+.plan-editor {
+  position: absolute; top: 42px; z-index: 20; width: 310px; padding: 12px; cursor: default;
+  background: var(--bg-raised); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+.plan-editor-title { margin-bottom: 10px; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plan-editor-title .key { margin-right: 4px; font-family: ui-monospace, monospace; font-weight: 500; color: var(--accent); }
+.plan-editor-field { flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--text-dim); }
+.plan-editor-field .input { padding: 5px 8px; font-size: 12.5px; color-scheme: dark; }
+
+.plan-lane { min-height: 52px; border-bottom: 0; }
+.plan-lane:hover { background: none; }
+.plan-lane .plan-track { margin: 6px 0; }
+.plan-load {
+  position: absolute; bottom: 0; min-height: 4px; overflow: hidden;
+  background: var(--accent-soft); border-top: 2px solid rgba(79, 124, 255, 0.55);
+  font-size: 10px; line-height: 14px; text-align: center; color: var(--text-dim);
+}
+.plan-load.peak { background: rgba(79, 124, 255, 0.32); border-top-color: var(--accent); color: var(--text); }
+
+.plan-push-list { margin: 8px 0; padding-left: 18px; max-height: 220px; overflow-y: auto; }
+.plan-push-list .key { margin-right: 6px; font-family: ui-monospace, monospace; color: var(--accent); }
 
 /* ----------------------------------------------------------------- print */
 

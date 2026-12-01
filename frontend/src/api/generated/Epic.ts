@@ -5,7 +5,12 @@ export type Epic = { key: string, name: string, owner: string | null,
 /**
  * The epic's own story-point estimate (used only when it has no children).
  */
-sp: number | null, startDate: string | null, endDate: string | null, statusCategory: StatusCategory, 
+sp: number | null, 
+/**
+ * Planned start and end: the team's epic plan in this app when it has
+ * one (see `dates_from_plan`), else the mapped Jira fields.
+ */
+startDate: string | null, endDate: string | null, statusCategory: StatusCategory, 
 /**
  * When Jira resolved the epic; dates a childless epic's completion.
  */
@@ -22,4 +27,12 @@ removedFromPlan: boolean,
  * Position in Jira's rank order (1 = top priority); `None` when the
  * increment query sets its own order or Jira has no Rank field.
  */
-rank: number | null, };
+rank: number | null, 
+/**
+ * The dates come from the epic plan in this app, not from Jira.
+ */
+datesFromPlan: boolean, 
+/**
+ * The epic's colour in Jira as a hex code, when it has one.
+ */
+color: string | null, };

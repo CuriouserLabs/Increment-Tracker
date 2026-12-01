@@ -7,6 +7,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { useEpicDetail, useSettings } from "@/api/queries";
 import type { Issue } from "@/api/types";
 import { Badge } from "@/components/Badge";
+import { EpicDot } from "@/components/EpicDot";
 import { DeliveryChip, deliveryTitle, finishLabel } from "@/components/DeliveryChip";
 import { IssueTable } from "@/components/IssueTable";
 import { ListHeader } from "@/components/ListHeader";
@@ -69,6 +70,7 @@ export function EpicDetailPage() {
         <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
           <div>
             <h1 className="page-title" style={{ marginBottom: 4 }}>
+              <EpicDot epicKey={data.epic.key} />
               {data.epic.name}
               <small className="key">{data.epic.key}</small>
             </h1>
@@ -76,6 +78,7 @@ export function EpicDetailPage() {
               <span className="faint">Owner: {data.epic.owner ?? "—"}</span>
               <span className="faint">
                 {fmtDateLong(data.epic.startDate)} → {fmtDateLong(data.epic.endDate)}
+                {data.epic.datesFromPlan && " (epic plan)"}
               </span>
               {data.delivery && (
                 <DeliveryChip status={data.delivery.status} title={deliveryTitle(data.delivery)} />

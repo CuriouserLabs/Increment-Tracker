@@ -84,7 +84,38 @@ evidence.
 **Copy summary** puts a short status update on the clipboard for Slack, Teams or email.
 **Print / PDF** prints the dashboard; choose "Save as PDF" in the print dialog.
 
-## 3. Other pages
+## 3. Plan the epics
+
+**Epic plan** lays the increment's epics out on its timeline, one row per epic in Jira
+rank order, under the sprints. Use it at increment planning, the way you'd use a
+whiteboard.
+
+- **Plan an epic:** click its empty row under a sprint to plan it for that sprint, or
+  drag across the dates.
+- **Move or resize:** drag a bar to move it; drag either end to change its start or end.
+  Edges snap to sprint boundaries; hold *Alt* to place them freely.
+- **Exact dates:** click a bar to type the start and end, or to remove the epic from the
+  plan. With a bar selected, the arrow keys move it a day and *Shift* + arrows move its end.
+- **Overlaps:** the *In parallel* row counts the open epics running on each day.
+- **Save plan** keeps the changes; **Discard** drops them. Unsaved changes survive moving
+  between pages, and a dot on *Epic plan* in the sidebar says there are some.
+
+Each epic has its own colour, the same on every page: its *Epic Colour* in Jira when it
+has one, otherwise a colour the app picks so that epics side by side differ. Solid bars
+are planned here; faded bars with an outline use Jira's dates. When a plan differs from
+Jira, a dashed outline shows Jira's dates.
+
+**How the dates are used.** Every screen (delivery board, timeline, data health) uses the
+planned dates. Epics without a plan keep Jira's dates. If someone changes an epic's dates
+in Jira after it was planned here, the next sync takes Jira's dates and says so.
+
+**Update Jira.** When your Jira account may edit the epics' start and end date fields,
+the page offers *Update Jira* for planned dates that Jira doesn't have yet. It asks first,
+then sets those two fields on each epic; Jira records the change in the epic's history.
+Without edit rights, the page says why, and the plan stays in the app. The fields are the
+ones under Settings → Field mapping, usually *Target start* and *Target end*.
+
+## 4. Other pages
 
 - **Epics:** every epic with its status, progress, forecast finish and blocked count.
   Filter to at-risk epics or by owner. Click an epic for its issues by sprint.
@@ -101,7 +132,7 @@ evidence.
 Most lists have **Open in Jira ↗**, which opens the same issues as a Jira search so you
 can bulk-edit or assign them.
 
-## 4. Keep the numbers right
+## 5. Keep the numbers right
 
 - **Sync:** the app syncs when it opens if the data is over an hour old. You can also set
   an interval under Settings → Sync, or press Sync. Cancel stops a sync without changing
@@ -117,10 +148,13 @@ can bulk-edit or assign them.
 - **Next increment:** use *Clone* on the current increment, or *Suggest from boards* when
   its sprints exist in Jira.
 
-## 5. Known limits
+## 6. Known limits
 
 - Sub-tasks are not tracked.
-- The app is read-only; it never changes Jira.
+- The app changes Jira only when you press *Update Jira* on the Epic plan page, and then
+  only the epics' start and end date fields.
+- The epic plan lives in this app's local database. Teammates see it when it's in Jira
+  (via *Update Jira*), not before.
 - Every sync re-reads the whole increment, so a large one takes a minute or two.
 - Blockers come only from the blocked statuses set in Settings. Jira's *Flagged* field
   and "is blocked by" links are not read.

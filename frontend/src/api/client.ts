@@ -10,6 +10,7 @@ import type {
   DoneDefinition,
   EpicDetail,
   EpicListRow,
+  EpicPlanView,
   FieldMapping,
   FieldUsage,
   FlowReport,
@@ -20,7 +21,10 @@ import type {
   IncrementPreview,
   IncrementSuggestion,
   JiraField,
+  JiraPlanAccess,
   JqlValidation,
+  PlanEdit,
+  PlanPushResult,
   ProjectView,
   SaveConnectionInput,
   ScopeChange,
@@ -84,6 +88,13 @@ export const api = {
   cancelSync: () => invoke<void>("cancel_sync"),
   getSyncLog: () => invoke<SyncLogEntry[]>("get_sync_log"),
 
+  // Epic plan
+  getEpicPlan: (incrementId: number) => invoke<EpicPlanView>("get_epic_plan", { incrementId }),
+  saveEpicPlan: (incrementId: number, edits: PlanEdit[]) =>
+    invoke<void>("save_epic_plan", { incrementId, edits }),
+  jiraPlanAccess: (incrementId: number) => invoke<JiraPlanAccess>("jira_plan_access", { incrementId }),
+  pushEpicPlan: (epicKeys: string[]) => invoke<PlanPushResult>("push_epic_plan", { epicKeys }),
+
   // Queries
   getDashboard: (incrementId: number) =>
     invoke<DashboardData>("get_dashboard", { incrementId }),
@@ -102,4 +113,6 @@ export const api = {
   getChanges: (incrementId: number, days: number) =>
     invoke<ChangeReport>("get_changes", { incrementId, days }),
   getHealth: (incrementId: number) => invoke<HealthReport>("get_health", { incrementId }),
+  getEpicColors: (incrementId: number) =>
+    invoke<Record<string, string>>("get_epic_colors", { incrementId }),
 };

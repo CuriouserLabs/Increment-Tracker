@@ -170,6 +170,51 @@ pub fn epic_keys(conn: &Connection, increment_id: i64) -> AppResult<Vec<String>>
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// Every epic the increment shows — its own, removed ones, and the epics
+/// its sprints' other work belongs to — with its Jira colour, if any.
+pub fn epic_colors(conn: &Connection, increment_id: i64) -> AppResult<Vec<(String, Option<String>)>> {
+    let mut stmt = conn.prepare(
+        "SELECT key, color FROM epics WHERE increment_id = ?1
+         UNION
+         SELECT DISTINCT epic_key, NULL FROM issues
+         WHERE increment_id = ?1 AND epic_key <> ''
+           AND epic_key NOT IN (SELECT key FROM epics WHERE increment_id = ?1)",
+    )?;
+    let rows = stmt.query_map([increment_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// An epic's start and end dates in Jira.
+pub type JiraDates = (Option<NaiveDate>, Option<NaiveDate>);
+
+/// Jira's start and end dates of the increment's planned epics, as of the
+/// last sync.
+pub fn jira_epic_dates(conn: &Connection, increment_id: i64) -> AppResult<HashMap<String, JiraDates>> {
+    let mut stmt = conn.prepare(
+        "SELECT key, start_date, end_date FROM epics WHERE increment_id = ?1 AND removed_from_plan = 0",
+    )?;
+    let rows = stmt.query_map([increment_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            (
+                row.get::<_, Option<String>>(1)?.map(parse_date_col),
+                row.get::<_, Option<String>>(2)?.map(parse_date_col),
+            ),
+        ))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Record dates just written to Jira on every cached copy of the epic, so
+/// the app shows them before the next sync.
+pub fn set_epic_dates(conn: &Connection, epic_key: &str, start: NaiveDate, end: NaiveDate) -> AppResult<()> {
+    conn.execute(
+        "UPDATE epics SET start_date = ?2, end_date = ?3 WHERE key = ?1",
+        params![epic_key, start.to_string(), end.to_string()],
+    )?;
+    Ok(())
+}
+
 /// `epics` are the epics currently matched by the increment JQL; cached
 /// epics missing from it are kept and badged "removed from plan". `issues`
 /// may include children of those removed epics — they stay visible on the
@@ -208,11 +253,11 @@ pub fn save_sync_result(
     for e in epics {
         tx.execute(
             "INSERT INTO epics(key, increment_id, name, owner, sp, start_date, end_date, status_category, carried_from,
-                resolved_at, rank, removed_from_plan)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0)
+                resolved_at, rank, color, removed_from_plan)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0)
              ON CONFLICT(increment_id, key) DO UPDATE SET name=?3, owner=?4, sp=?5,
                start_date=?6, end_date=?7, status_category=?8, carried_from=?9, resolved_at=?10, rank=?11,
-               removed_from_plan=0",
+               color=?12, removed_from_plan=0",
             params![
                 e.key,
                 increment_id,
@@ -225,6 +270,7 @@ pub fn save_sync_result(
                 e.carried_from,
                 e.resolved_at.map(|d| d.to_rfc3339()),
                 e.rank,
+                e.color,
             ],
         )?;
     }
@@ -351,7 +397,7 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
 
     let mut stmt = conn.prepare(
         "SELECT key, name, owner, sp, start_date, end_date, status_category, carried_from, removed_from_plan,
-                resolved_at, rank
+                resolved_at, rank, color
          FROM epics WHERE increment_id = ?1",
     )?;
     let epics: Vec<Epic> = stmt
@@ -368,6 +414,8 @@ pub fn load_bundle(conn: &Connection, increment_id: i64) -> AppResult<IncrementB
                 carried_from: row.get(7)?,
                 removed_from_plan: row.get::<_, i64>(8)? != 0,
                 rank: row.get(10)?,
+                dates_from_plan: false,
+                color: row.get(11)?,
             })
         })?
         .collect::<Result<_, _>>()?;

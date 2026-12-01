@@ -8,7 +8,8 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 use tauri::{AppHandle, Emitter, State};
 
-use crate::domain::model::{DoneDefinition, Increment, Sprint, SprintState, WorkOrigin};
+use crate::domain::model::{DoneDefinition, Epic, Increment, Sprint, SprintState, WorkOrigin};
+use crate::domain::plan::{self, Reconcile, SavedPlan};
 use crate::domain::sprint_naming::SprintNaming;
 use crate::domain::{mapper, progress, scope};
 use crate::error::{AppError, AppResult};
@@ -17,7 +18,7 @@ use crate::jira::dto::{IssueDto, SprintDto};
 use crate::jira::fields::FieldMapping;
 use crate::jira::plan_field::{self, PlanHint, VersionField};
 use crate::jira::search;
-use crate::store::cache;
+use crate::store::{cache, plans};
 use crate::AppState;
 
 use super::settings::{ensure_epic_jql, DEFAULT_BLOCKED_STATUSES};
@@ -174,6 +175,7 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
         }
     };
     let version_fields = plan_field::version_fields(&jira_fields);
+    let color_fields = crate::jira::fields::epic_color_fields(&jira_fields);
     let plan_fields = plan_field::plan_fields(&increment.jql, &version_fields);
 
     emit_progress(&app, "statuses", "Loading workflow statuses…".into());
@@ -183,10 +185,11 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
     // -- Epics ---------------------------------------------------------------
     emit_progress(&app, "epics", "Fetching epics…".into());
     let (epic_jql, _) = ensure_epic_jql(&increment.jql);
-    let mut epic_fields: Vec<&str> = vec!["summary", "assignee", "status", "duedate", "resolutiondate"];
+    let mut epic_fields: Vec<&str> = vec!["summary", "assignee", "status", "duedate", "resolutiondate", "updated"];
     // The version field the increment plans with tells carried-over epics.
     epic_fields.extend(plan_fields.iter().map(String::as_str));
     epic_fields.extend(mapping.story_point_fields().map(String::as_str));
+    epic_fields.extend(color_fields.iter().map(String::as_str));
     for f in [&mapping.epic_start, &mapping.epic_end] {
         if let Some(id) = f {
             epic_fields.push(id);
@@ -214,8 +217,16 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
         .map(|(n, dto)| {
             let mut e = mapper::map_epic(dto, &mapping, &plan_fields, &increment.name, &earlier_increments, &statuses);
             e.rank = ranked.then_some(n as u32 + 1);
+            e.color = mapper::epic_color(dto, &color_fields);
             e
         })
+        .collect();
+    // When each epic last changed in Jira: tells a date edit made after the
+    // team's plan from one the plan already saw.
+    let epic_updated: HashMap<String, Option<DateTime<Utc>>> = epic_outcome
+        .issues
+        .iter()
+        .map(|dto| (dto.key.clone(), mapper::epic_updated_at(dto)))
         .collect();
 
     // Epics that left the JQL since the last sync stay visible, badged
@@ -418,6 +429,19 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
     let sprint_list: Vec<Sprint> = sprints.into_values().collect();
     let summary = {
         let mut conn = state.db.lock().unwrap();
+        let plan_changes = reconcile_plans(&plans::load(&conn)?, &epics, &epic_updated);
+        let changed_in_jira: Vec<String> = plan_changes
+            .iter()
+            .filter(|(_, r)| *r == Reconcile::ChangedInJira)
+            .map(|(k, _)| k.clone())
+            .collect();
+        if !changed_in_jira.is_empty() {
+            warnings.push(format!(
+                "The dates of {} planned epic(s) were changed in Jira after they were planned here ({}); the app now uses Jira's dates for them.",
+                changed_in_jira.len(),
+                sample(&changed_in_jira)
+            ));
+        }
         cache::save_sync_result(
             &mut conn,
             increment_id,
@@ -428,6 +452,13 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
             new_baseline.as_ref(),
             &warnings,
         )?;
+        for (key, change) in plan_changes {
+            match change {
+                Reconcile::Keep => {}
+                Reconcile::Rebase { jira_start, jira_end } => plans::rebase(&conn, &key, jira_start, jira_end)?,
+                Reconcile::InJira | Reconcile::ChangedInJira => plans::remove(&conn, &key)?,
+            }
+        }
         SyncSummary {
             epics: epics.len() as u32,
             issues: issues.len() as u32,
@@ -440,6 +471,23 @@ async fn run_sync(app: AppHandle, state: State<'_, AppState>, increment_id: i64)
     };
     emit_progress(&app, "done", "Sync complete".into());
     Ok(summary)
+}
+
+/// What to do with each saved plan of the synced epics, now that their Jira
+/// dates are fresh.
+fn reconcile_plans(
+    saved: &HashMap<String, SavedPlan>,
+    epics: &[Epic],
+    updated: &HashMap<String, Option<DateTime<Utc>>>,
+) -> Vec<(String, Reconcile)> {
+    epics
+        .iter()
+        .filter_map(|e| {
+            let p = saved.get(&e.key)?;
+            let jira_updated = updated.get(&e.key).copied().flatten();
+            Some((e.key.clone(), plan::reconcile(p, e.start_date, e.end_date, jira_updated)))
+        })
+        .collect()
 }
 
 /// Replace changelogs that Jira cut short with the full history. Returns the

@@ -8,6 +8,7 @@ import { useNavigate } from "react-router-dom";
 import type { GanttRow, Increment, Sprint } from "@/api/types";
 import { Badge } from "@/components/Badge";
 import { DeliveryChip } from "@/components/DeliveryChip";
+import { EpicDot, epicStyle, useEpicColor } from "@/components/EpicDot";
 import { fmtPct, timeFraction } from "@/lib/format";
 
 interface Props {
@@ -18,6 +19,7 @@ interface Props {
 
 export function GanttChart({ increment, rows, sprints }: Props) {
   const navigate = useNavigate();
+  const colorOf = useEpicColor();
   const at = (d: string) => timeFraction(increment.startDate, increment.endDate, d) * 100;
   const todayPct = timeFraction(increment.startDate, increment.endDate, new Date()) * 100;
 
@@ -31,8 +33,11 @@ export function GanttChart({ increment, rows, sprints }: Props) {
   if (dated.length === 0) {
     return (
       <div className="empty">
-        No epic has both a start and an end date. Set them in Jira (or map the date fields in Settings) to
-        see the timeline.
+        No epic has both a start and an end date yet.{" "}
+        <a className="clickable-row" onClick={() => navigate("/plan")}>
+          Lay them out on the Epic plan
+        </a>
+        , or set them in Jira.
       </div>
     );
   }
@@ -67,13 +72,17 @@ export function GanttChart({ increment, rows, sprints }: Props) {
             <div
               key={row.epicKey}
               className="gantt-row"
+              style={epicStyle(colorOf(row.epicKey))}
               onClick={() => navigate(`/epics/${row.epicKey}`)}
               title={`${row.epicKey} — ${fmtPct(row.progress)} done${
                 row.basis === "item_count" ? ` (${row.doneCount}/${row.totalCount} items)` : ""
-              }`}
+              }${row.datesFromPlan ? " · dates from the epic plan" : ""}`}
             >
               <div className="gantt-label-col epic-label">
-                <span className="epic-name">{row.name}</span>
+                <span className="epic-name">
+                  <EpicDot epicKey={row.epicKey} />
+                  {row.name}
+                </span>
                 <span className="epic-meta">
                   <span className="key">{row.epicKey}</span>
                   {row.owner && <span>{row.owner}</span>}

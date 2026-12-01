@@ -4,6 +4,7 @@
 import { useSettings, useSpillover } from "@/api/queries";
 import type { SpilledIssueRow } from "@/api/types";
 import { Badge } from "@/components/Badge";
+import { EpicDot } from "@/components/EpicDot";
 import { DataTable, type Column } from "@/components/DataTable";
 import { KpiCard } from "@/components/KpiCard";
 import { ListHeader } from "@/components/ListHeader";
@@ -111,7 +112,10 @@ export function SpilloverView() {
           <h3>Epics carried across increments</h3>
           {data.carriedEpics.map((e) => (
             <div key={e.key} className="row" style={{ padding: "6px 0", gap: 8 }}>
-              <span className="key">{e.key}</span>
+              <span className="key">
+                <EpicDot epicKey={e.key} />
+                {e.key}
+              </span>
               <span>{e.name}</span>
               <Badge kind="carried" title={`from ${e.carriedFrom}`} label={`from ${e.carriedFrom}`} />
             </div>

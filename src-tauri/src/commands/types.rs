@@ -278,6 +278,47 @@ pub struct SyncSummary {
     pub warnings: Vec<String>,
 }
 
+/// A change made in the planner to one epic's dates. No dates = take the
+/// epic off the plan (back to Jira's dates, if any).
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PlanEdit {
+    pub epic_key: String,
+    pub start_date: Option<NaiveDate>,
+    pub end_date: Option<NaiveDate>,
+}
+
+/// Whether planned dates can be written to the epics in Jira.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct JiraPlanAccess {
+    pub can_write: bool,
+    /// Jira's names of the epic start and end fields, e.g. "Target start".
+    pub start_field: Option<String>,
+    pub end_field: Option<String>,
+    /// Why not, when `can_write` is false.
+    pub reason: Option<String>,
+}
+
+/// The outcome of writing planned dates to Jira.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PlanPushResult {
+    pub updated: Vec<String>,
+    pub failed: Vec<PlanPushFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PlanPushFailure {
+    pub epic_key: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]

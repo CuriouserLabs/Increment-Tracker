@@ -342,7 +342,24 @@ pub fn map_epic(
         carried_from: carried_from(&versions, increment_name, earlier_increments),
         removed_from_plan: false,
         rank: None,
+        dates_from_plan: false,
+        color: None,
     }
+}
+
+/// The epic's Jira colour, from the first of `fields` that holds one.
+pub fn epic_color(dto: &IssueDto, fields: &[String]) -> Option<String> {
+    fields.iter().find_map(|id| {
+        get_str(&dto.fields, &[id.as_str()])
+            .or_else(|| get_str(&dto.fields, &[id.as_str(), "value"]))
+            .as_deref()
+            .and_then(crate::domain::colors::from_jira)
+    })
+}
+
+/// When the epic was last changed in Jira (any field).
+pub fn epic_updated_at(dto: &IssueDto) -> Option<DateTime<Utc>> {
+    get_str(&dto.fields, &["updated"]).as_deref().and_then(parse_jira_datetime)
 }
 
 /// The increment an epic was carried over from: among its fix versions,

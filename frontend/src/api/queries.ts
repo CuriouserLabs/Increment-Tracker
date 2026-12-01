@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query";
 
 import { api } from "./client";
-import type { IncrementInput } from "./types";
+import type { IncrementInput, PlanEdit } from "./types";
 
 export const keys = {
   settings: ["settings"] as const,
@@ -23,6 +23,9 @@ export const keys = {
   flow: (inc: number) => ["flow", inc] as const,
   changes: (inc: number, days: number) => ["changes", inc, days] as const,
   health: (inc: number) => ["health", inc] as const,
+  epicPlan: (inc: number) => ["epicPlan", inc] as const,
+  epicColors: (inc: number) => ["epicColors", inc] as const,
+  planAccess: (inc: number) => ["planAccess", inc] as const,
   boards: ["boards"] as const,
   jiraFields: ["jiraFields"] as const,
   syncLog: ["syncLog"] as const,
@@ -109,6 +112,56 @@ export function useHealth(incrementId: number | null) {
     queryKey: keys.health(incrementId ?? -1),
     queryFn: () => api.getHealth(incrementId!),
     enabled: incrementId != null,
+  });
+}
+
+/** A colour per epic key: Jira's epic colour, else one the app picked. */
+export function useEpicColors(incrementId: number | null) {
+  return useQuery({
+    queryKey: keys.epicColors(incrementId ?? -1),
+    queryFn: () => api.getEpicColors(incrementId!),
+    enabled: incrementId != null,
+    staleTime: Infinity,
+  });
+}
+
+export function useEpicPlan(incrementId: number | null) {
+  return useQuery({
+    queryKey: keys.epicPlan(incrementId ?? -1),
+    queryFn: () => api.getEpicPlan(incrementId!),
+    enabled: incrementId != null,
+  });
+}
+
+/** Asks Jira (a read) whether this account may set the epic date fields. */
+export function useJiraPlanAccess(incrementId: number | null, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.planAccess(incrementId ?? -1),
+    queryFn: () => api.jiraPlanAccess(incrementId!),
+    enabled: incrementId != null && enabled,
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+}
+
+/** Everything but the Jira access check, which a plan change doesn't affect. */
+const allButPlanAccess = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey[0] !== "planAccess" };
+
+/** Planned dates feed every screen, so everything is re-read after a save. */
+export function useSaveEpicPlan() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ incrementId, edits }: { incrementId: number; edits: PlanEdit[] }) =>
+      api.saveEpicPlan(incrementId, edits),
+    onSuccess: () => qc.invalidateQueries(allButPlanAccess),
+  });
+}
+
+export function usePushEpicPlan() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (epicKeys: string[]) => api.pushEpicPlan(epicKeys),
+    onSettled: () => qc.invalidateQueries(allButPlanAccess),
   });
 }
 

@@ -5,6 +5,7 @@
 import { useFlow, useSettings } from "@/api/queries";
 import type { WipItem } from "@/api/types";
 import { Badge } from "@/components/Badge";
+import { EpicDot } from "@/components/EpicDot";
 import { DataTable, type Column } from "@/components/DataTable";
 import { KpiCard } from "@/components/KpiCard";
 import { StatusChip } from "@/components/StatusChip";
@@ -33,7 +34,10 @@ export function FlowPage() {
         w.issue.origin === "no_epic" ? (
           <Badge kind="unplanned" title="No epic" />
         ) : (
-          <span className="faint">{w.epicName ?? w.issue.epicKey}</span>
+          <span className="faint">
+            <EpicDot epicKey={w.issue.epicKey} />
+            {w.epicName ?? w.issue.epicKey}
+          </span>
         ),
     },
     { key: "assignee", header: "Assignee", width: "150px", render: (w) => w.issue.assignee ?? "—" },

@@ -39,6 +39,7 @@ pub fn gantt(epics: &[Epic], issues: &[Issue], delivery: &HashMap<String, EpicDe
                 owner: e.owner.clone(),
                 start_date: e.start_date,
                 end_date: e.end_date,
+                dates_from_plan: e.dates_from_plan,
                 progress: b.progress,
                 in_progress: b.in_progress,
                 basis: b.basis,

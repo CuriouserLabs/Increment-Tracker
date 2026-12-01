@@ -2,6 +2,7 @@
 //! store, serialize output. No business math lives here.
 
 pub mod connection;
+pub mod plan;
 pub mod queries;
 pub mod settings;
 pub mod sync;

@@ -99,6 +99,8 @@ pub struct Epic {
     pub owner: Option<String>,
     /// The epic's own story-point estimate (used only when it has no children).
     pub sp: Option<f64>,
+    /// Planned start and end: the team's epic plan in this app when it has
+    /// one (see `dates_from_plan`), else the mapped Jira fields.
     pub start_date: Option<NaiveDate>,
     pub end_date: Option<NaiveDate>,
     pub status_category: StatusCategory,
@@ -111,6 +113,11 @@ pub struct Epic {
     /// Position in Jira's rank order (1 = top priority); `None` when the
     /// increment query sets its own order or Jira has no Rank field.
     pub rank: Option<u32>,
+    /// The dates come from the epic plan in this app, not from Jira.
+    pub dates_from_plan: bool,
+    /// The epic's colour in Jira as a hex code, when it has one.
+    #[serde(default)]
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -392,6 +399,8 @@ pub mod test_support {
             carried_from: None,
             removed_from_plan: false,
             rank: None,
+            dates_from_plan: false,
+            color: None,
         }
     }
 }

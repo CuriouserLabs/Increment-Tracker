@@ -140,7 +140,7 @@ pub fn report(
             "undated-epics",
             InsightSeverity::Info,
             format!("{} epic(s) have no start or end date", undated.len()),
-            "The delivery board measures them against the increment end, and the timeline can't place them.",
+            "The delivery board measures them against the increment end, and the timeline can't place them. Drag them into place on the Epic plan page.",
             undated,
             None,
         );

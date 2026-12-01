@@ -64,6 +64,12 @@ impl SprintNaming {
         let in_range = sprint >= 1 && sprint as u32 <= self.sprints_per_increment;
         in_range.then_some(ParsedSprintName { increment, sprint })
     }
+
+    /// `name` with its sprint number replaced: "Pegasus 26:5" → "Pegasus 26:6".
+    pub fn renumber(&self, name: &str, sprint: i64) -> Option<String> {
+        let number = self.regex()?.captures(name)?.get(2)?;
+        Some(format!("{}{sprint}{}", &name[..number.start()], &name[number.end()..]))
+    }
 }
 
 /// True when most of a sprint falls in the increment's window, i.e. its

@@ -77,6 +77,10 @@ pub fn run() {
             commands::sync::cancel_sync,
             commands::sync::get_sync_log,
             commands::sync::preview_increment,
+            commands::plan::get_epic_plan,
+            commands::plan::save_epic_plan,
+            commands::plan::jira_plan_access,
+            commands::plan::push_epic_plan,
             commands::queries::get_dashboard,
             commands::queries::get_epics,
             commands::queries::get_epic_detail,
@@ -87,6 +91,7 @@ pub fn run() {
             commands::queries::get_flow,
             commands::queries::get_changes,
             commands::queries::get_health,
+            commands::queries::get_epic_colors,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Increment Tracker");

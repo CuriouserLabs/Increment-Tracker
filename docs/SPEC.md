@@ -36,8 +36,9 @@ A desktop app (Tauri + Rust + React/TypeScript) for engineering teams that plan 
 - Native OS notifications (v1 shows insights in-app only — desktop popups from a
   reporting tool are noise)
 - Time-in-status / cycle-time analytics, cumulative flow diagrams
-- Editing Jira data (the app is strictly **read-only** in v1 — this keeps auth scope,
-  trust, and failure modes simple)
+- Editing Jira data (the app is **read-only** in v1 — this keeps auth scope, trust, and
+  failure modes simple). One exception since: the Epic plan page can write the epics'
+  start and end date fields, on an explicit, confirmed *Update Jira*.
 - Custom progress weighting models (v1 ships one opinionated model)
 
 ### Minimal useful workflow
@@ -596,6 +597,7 @@ right place to spend extra care.
 4. Sprint history is recoverable from the Sprint custom field + changelog (true for
    Scrum boards; Kanban-only teams are out of scope for v1).
 5. Done means status category `done` with a non-descoping resolution.
-6. The app is read-only against Jira; a PAT with read scope suffices.
+6. The app is read-only against Jira, except the Epic plan's confirmed *Update Jira*
+   (epic start/end date fields only); without edit rights the plan stays in the app.
 7. Increment dates: trusted from user config (seeded from epic dates), since Jira has
    no first-class "increment" object.

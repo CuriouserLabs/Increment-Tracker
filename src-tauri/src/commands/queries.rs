@@ -20,17 +20,22 @@ use crate::domain::scope::{self, ScopeChange};
 use crate::domain::sprint_naming::{self, SprintNaming};
 use crate::domain::thresholds::Thresholds;
 use crate::domain::view::*;
-use crate::domain::{insights, spillover, timeline};
+use crate::domain::{insights, plan, spillover, timeline};
 use crate::error::{AppError, AppResult};
 use crate::jira::fields::FieldMapping;
 use crate::store::cache::{self, IncrementBundle};
+use crate::store::plans;
 use crate::AppState;
 
 use super::types::BoardRef;
 
+/// The increment's cached data, with the team's epic plan in place of
+/// Jira's dates wherever it has one.
 fn load(state: &State<'_, AppState>, increment_id: i64) -> AppResult<IncrementBundle> {
     let conn = state.db.lock().unwrap();
-    cache::load_bundle(&conn, increment_id)
+    let mut bundle = cache::load_bundle(&conn, increment_id)?;
+    plan::apply(&mut bundle.epics, &plans::load(&conn)?);
+    Ok(bundle)
 }
 
 fn load_thresholds(state: &State<'_, AppState>) -> Thresholds {
@@ -42,7 +47,7 @@ fn load_thresholds(state: &State<'_, AppState>) -> Thresholds {
         .unwrap_or_default()
 }
 
-fn load_sprint_naming(state: &State<'_, AppState>) -> SprintNaming {
+pub(super) fn load_sprint_naming(state: &State<'_, AppState>) -> SprintNaming {
     let conn = state.db.lock().unwrap();
     super::load_json_setting(&conn, super::KEY_SPRINT_NAMING)
         .ok()
@@ -72,7 +77,7 @@ fn increment_sprints(
 }
 
 /// The increment's sprints for a loaded bundle.
-fn bundle_sprints(state: &State<'_, AppState>, bundle: &IncrementBundle) -> Vec<Sprint> {
+pub(super) fn bundle_sprints(state: &State<'_, AppState>, bundle: &IncrementBundle) -> Vec<Sprint> {
     let naming = load_sprint_naming(state);
     increment_sprints(&bundle.increment, bundle.sprints.clone(), &bundle.increment_sprint_ids, &naming)
 }
@@ -379,6 +384,17 @@ pub fn get_changes(state: State<'_, AppState>, increment_id: i64, days: u32) -> 
 }
 
 /// Gaps in the Jira data and the configuration, with the issues behind them.
+/// A colour per epic key: the epic's Jira colour, else one picked so that
+/// epics shown together differ.
+#[tauri::command]
+pub fn get_epic_colors(state: State<'_, AppState>, increment_id: i64) -> AppResult<HashMap<String, String>> {
+    let epics = {
+        let conn = state.db.lock().unwrap();
+        cache::epic_colors(&conn, increment_id)?
+    };
+    Ok(crate::domain::colors::assign(epics.iter().map(|(k, c)| (k.as_str(), c.as_deref()))))
+}
+
 #[tauri::command]
 pub fn get_health(state: State<'_, AppState>, increment_id: i64) -> AppResult<HealthReport> {
     let (mapping, boards) = {
@@ -422,7 +438,7 @@ fn epic_row(e: &Epic, issues: &[Issue], delivery: &HashMap<String, EpicDelivery>
     }
 }
 
-fn sorted_sprints(mut sprints: Vec<Sprint>) -> Vec<Sprint> {
+pub(super) fn sorted_sprints(mut sprints: Vec<Sprint>) -> Vec<Sprint> {
     sprints.sort_by_key(|s| (s.start_date, s.id));
     sprints
 }

@@ -120,6 +120,34 @@ pub struct ChangelogPageDto {
     pub is_last: Option<bool>,
 }
 
+/// `/issue/{key}/editmeta`: the fields this account may edit on the issue,
+/// keyed by field id. Empty without the Edit Issues permission.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct EditMetaDto {
+    #[serde(default)]
+    pub fields: std::collections::HashMap<String, EditFieldDto>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EditFieldDto {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub schema: Option<FieldSchemaDto>,
+}
+
+impl EditFieldDto {
+    /// The value Jira expects for a date in this field: a plain date for
+    /// date pickers (Target start/end, Due date), midnight UTC for
+    /// date-time fields.
+    pub fn date_value(&self, date: chrono::NaiveDate) -> String {
+        match self.schema.as_ref().and_then(|s| s.field_type.as_deref()) {
+            Some("datetime") => format!("{date}T00:00:00.000+0000"),
+            _ => date.to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct IssueDto {
     pub key: String,

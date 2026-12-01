@@ -27,6 +27,10 @@ SQLite cache, keychain auth) and **React + TypeScript** (UI).
 - **PO dashboard:** progress, forecast, scope change and unplanned share; a delivery board;
   burn-up with a forecast band; say/do and velocity; planned vs unplanned work. Plus
   Blockers, What changed and Data health pages, a copyable status summary, and print to PDF.
+- **Epic plan:** lay the increment's epics out on a timeline like a whiteboard: drag bars
+  to move them, drag their ends to change dates, and see how many run in parallel. The
+  app uses the planned dates wherever Jira has none (or older ones), and *Update Jira*
+  writes them to the epics' Target start / Target end when the account may edit them.
 - **Easy to configure:** a setup guide, field pickers by name, increment preview, suggest
   and clone, adjustable thresholds, settings import/export, and sync on open or on a timer
   with a sync log.
@@ -91,6 +95,8 @@ paste their export into **Settings → Share settings → Import** and add your 
   Kanban-only teams are out of scope.
 - Sub-tasks are not tracked, and every sync re-reads the whole increment (no
   incremental sync).
-- The app is strictly **read-only** against Jira — a read-scope PAT is sufficient.
+- The app only reads Jira, with one exception: *Update Jira* on the Epic plan page sets
+  the two mapped epic date fields, after a confirmation. Everything else works with a
+  read-only account.
 - Descoped issues (Won't Do / Duplicate / Cannot Reproduce) leave both the numerator
   and denominator of progress and are listed separately, so scope changes stay visible.

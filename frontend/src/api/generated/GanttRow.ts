@@ -4,6 +4,10 @@ import type { ProgressBasis } from "./ProgressBasis";
 
 export type GanttRow = { epicKey: string, name: string, owner: string | null, startDate: string | null, endDate: string | null, 
 /**
+ * The dates come from the epic plan in this app, not from Jira.
+ */
+datesFromPlan: boolean, 
+/**
  * Share done on `basis`.
  */
 progress: number, 
